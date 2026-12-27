@@ -20,6 +20,12 @@ when a newer one is published — see [Versions and updates](#versions-and-updat
 
 ## Screenshots
 
+![](https://raw.githubusercontent.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/refs/heads/main/screenshots/1.overlay.layout.png)
+![](https://raw.githubusercontent.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/refs/heads/main/screenshots/2.overlay.settings.collapsed.png)
+![](https://raw.githubusercontent.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/refs/heads/main/screenshots/3.overlay.settings.expanded.png)
+![](https://raw.githubusercontent.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/refs/heads/main/screenshots/4.overlay.settings.connections.png)
+![](https://raw.githubusercontent.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/refs/heads/main/screenshots/5.overlay.layout.inbrowser.png)
+
 ---
 
 ## Install
