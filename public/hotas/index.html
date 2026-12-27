@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stick inputs — Telemetry Overlay</title>
+<link rel="stylesheet" href="/hotas/hotas.css">
+</head>
+<body>
+<!--
+  The stick reader. This page reads the controllers the browser itself sees
+  (the Gamepad API), because telemetry carries no raw stick axes — the game
+  has already eaten them by the time a frame arrives. The drawing borrows
+  Joyviz's shapes — dual-axis stick panels with a dead-zone ring, one strip
+  per axis, a grid for the buttons, the hat as a cross — in this project's
+  palette and built with createElement and textContent only.
+
+  The page owns its tick; nothing upstream feeds it. `?demo=1` animates a
+  synthetic controller so the drawing can be looked at without a device, and
+  the card says so.
+
+  Which raw index is which role comes from one shared table (/shared/axis-map.js),
+  the same one the wall's stick panel reads — a device's raw numbers are its own,
+  so the roles are a default the player can move. `?axes=` takes one number per
+  role, `?map=role=index` names single ones (`b` before a number means a button),
+  `?invert=rotY` or `map=rotY=+rev` turns an axis round, `+end` says a control
+  reads from one end, and `?stick=4,5` draws a stick on any two axes. `?buttons=`
+  names the buttons the wall lights, one per item, with the player's own label.
+  Nothing here assumes the standard layout: an axis nobody owns is still shown,
+  and labelled unmapped.
+-->
+<header>
+  <h1 class="title">Stick inputs</h1>
+  <p class="lead">
+    The controllers this browser can see, as the Gamepad API reports them.
+    The telemetry stream carries no raw stick axes — the game has already
+    consumed them — so this page reads the device in the browser instead.
+  </p>
+  <p class="lead">
+    Every axis the device reports gets a strip, whatever it is: the sticks, the
+    three rotations, the rudder and the throttle lever. The role of an axis is a
+    default, never a fact — a flight stick puts a throttle, pedals and a hat where
+    the standard numbers used to be — so each strip names its raw index, and the
+    list below says which role the page is treating each index as. Add the mapping
+    to this page's address to move a role onto the axis your hand is actually on.
+  </p>
+  <div id="mapping"></div>
+  <p id="notice" class="notice" hidden></p>
+</header>
+<main id="pads"></main>
+<script src="/shared/axis-map.js"></script>
+<script src="/hotas/hotas.js"></script>
+</body>
+</html>

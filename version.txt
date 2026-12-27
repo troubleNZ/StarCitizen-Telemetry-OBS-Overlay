@@ -1,0 +1,4 @@
+# The newest published version of this app, and where to get it.
+#
+version = 1.0.0
+url = https://github.com/troubleNZ/StarCitizen-Telemetry-OBS_Overlay/releases

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trouble's Telemetry Overlay Control Panel</title>
+  <link rel="stylesheet" href="/control/console.css">
+  <!-- The same role table the wall and the reader page read, so the button names typed here are
+       parsed exactly as the wall lights them. It only sets a window value; the page's cards are
+       built later. -->
+  <script src="/shared/axis-map.js"></script>
+</head>
+<!--
+  The console is the only place the wall is configured. It reads the same numbers the overlay
+  paints, so what the user sees here is what OBS shows. Open it as /control?token=<CONTROL_TOKEN>.
+  The header is what the player named the tool: the wall is one of the things it controls, so the
+  page is a control panel and neither the tab nor the page calls its largest part a wall.
+-->
+<body class="console">
+  <div class="console-off" id="console">
+    <h1 id="title">Trouble's Telemetry Overlay Control Panel</h1>
+    <p id="tag">Everything the wall shows, and the switches that decide how.</p>
+    <!--
+      The version alert: this build knows a newer release is published beside the code, and a
+      player mid-session should see that without opening a tab. Pressing it goes to the
+      Update Now card on Settings and scrolls the page to it, so the alert is the way in and
+      the card is the fact. It fades itself out on its own — the page may stay open for a
+      whole flight and a permanent warning would keep asking — and the card keeps saying the
+      same thing. The markup starts it hidden; only a build that knows a newer version shows
+      it, so nothing here is ever a guess.
+    -->
+    <div class="console-alert" id="alert" hidden></div>
+    <div class="console-head" id="head"></div>
+    <!--
+      The tab group: the cards are a reading list too long for one page, so the page opens
+      three groups and shows one at a time. Overlay is the wall's own cards — the map, the
+      panel list, the coverage cost, the addresses to copy; Settings is everything the player
+      configures about what the wall shows — the stick boxes, the button list, the mock
+      switch, the hull caches, the game PC's lines; Connections & logs is the feeds, the
+      record and the archive. A closed group stays in the DOM as `hidden`: the switch is
+      visibility, never a rebuild, so scroll offsets, dismissals and typed fields survive it.
+      The first group is open in this markup rather than by a script: the wall comes first
+      whether or not the script ran.
+    -->
+    <div class="console-bar">
+      <div id="tabbar" class="console-tabbar">
+        <button type="button" class="console-tab" data-tab="overlay" data-active="1">Overlay</button>
+        <button type="button" class="console-tab" data-tab="settings">Settings</button>
+        <button type="button" class="console-tab" data-tab="data">Connections &amp; logs</button>
+      </div>
+      <!-- The console reads the server once at launch and on this press, never on a timer. -->
+      <button type="button" id="refresh" class="console-refresh">refresh</button>
+    </div>
+    <div id="cards-overlay" class="console-grid">
+      <!-- The map and the panel list are one drag surface seen from two sides, so they share a
+           row: the wrapper is what keeps them side by side while the cards themselves can still
+           be rebuilt, collapsed and ordered by their own keys. -->
+      <div class="console-pair" id="overlay-pair"></div>
+    </div>
+    <div id="cards-settings" class="console-grid" hidden></div>
+    <div id="cards-data" class="console-grid" hidden></div>
+    <div id="actions" class="console-actions"></div>
+  </div>
+
+  <!-- Last, not in <head>: this script takes its elements by id the moment it runs. The shared
+       client stays in <head> because the page's own cards do not exist until this block runs. -->
+  <script src="/control/console.js"></script>
+</body>
+</html>

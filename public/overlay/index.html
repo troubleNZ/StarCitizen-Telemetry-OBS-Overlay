@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Telemetry Overlay</title>
+  <link rel="stylesheet" href="/overlay/overlay.css">
+  <script src="/shared/ws-client.js"></script>
+  <script src="/shared/axis-map.js"></script>
+</head>
+<!--
+  OBS drives the transparency: its custom CSS is
+  body { background: transparent; margin: 0; overflow: hidden; }
+  and this page never paints a background of its own, so the unallocated cells really are
+  transparent rather than a chroma key. The grid is flush to the top-right corner, so the
+  wall hangs off the same corner in every browser source size.
+-->
+<body class="hud">
+  <div class="wall" id="wall">
+    <div class="wall-off" id="wallOff"></div>
+    <div class="wall-on" id="wallOn"></div>
+  </div>
+
+  <!-- The corner chip starts hidden: a live wall does not show it, and the first message says
+       whether this wall is mock-fed (which keeps it) or has a layout error (which shows it). -->
+  <div class="corner corner-hidden" id="corner">
+    <div class="corner-mode" id="cornerMode">NO DATA</div>
+    <div class="corner-state" id="cornerState">NO DATA</div>
+  </div>
+
+  <div class="flash" id="flash" aria-hidden="true"></div>
+
+  <!-- Last, not in <head>: this script takes its elements by id the moment it runs, and a
+       script in <head> would find none of them. The library above stays in <head> because it
+       only defines a global. -->
+  <script src="/overlay/overlay.js"></script>
+</body>
+</html>

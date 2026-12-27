@@ -1,0 +1,419 @@
+/*
+ * The instrument wall.
+ *
+ * The server already decided where every panel goes and what it says: the WS hub sends
+ * `{type: "snapshot", snapshot, wall}` with absolute pixel geometry in `wall`. This page
+ * paints that geometry and nothing else, so the browser source and the console agree on
+ * the layout because they read the same numbers.
+ *
+ * There is no background here. OBS's custom CSS makes the body transparent, and the
+ * unallocated cells are not painted at all, so the wall is an L of real alpha.
+ */
+
+:root {
+  /*
+   * The palette.
+   *
+   * Every colour is two variables: `<name>-rgb` is the channels and `<name>` is the colour itself
+   * at the alpha this rule wants. The overlay page sets both from the wall's own `theme` (ask:
+   * select the colours from the control page), so these values are only what a page with no theme
+   * paints — the stock look, the same numbers `src/theme.ts` ships.
+   *
+   * The places that want a colour at some other alpha (`rgba(var(--nav-rgb), 0.3)` for an accent
+   * border, for one) keep their own alpha here in the stylesheet: the relationship between the
+   * accent and its border is a property of the look, not of the colour, so re-colouring the
+   * accent moves the border with it.
+   *
+   * `--line` and `--glow-halo` are the two names this sheet has always referenced without ever
+   * declaring a value — a button chip's edge and the halo of pressed text. The theme owns them
+   * now, and the defaults below are the colours those parts were written for.
+   */
+  --nav-rgb: 86, 215, 255;
+  --nav: rgba(var(--nav-rgb), 1);
+  --warn-rgb: 255, 182, 74;
+  --warn: rgba(var(--warn-rgb), 1);
+  --danger-rgb: 255, 79, 94;
+  --danger: rgba(var(--danger-rgb), 1);
+  --quantum-rgb: 177, 115, 255;
+  --quantum: rgba(var(--quantum-rgb), 1);
+  --life-rgb: 88, 215, 139;
+  --life: rgba(var(--life-rgb), 1);
+  --foot-rgb: 255, 138, 76;
+  --foot: rgba(var(--foot-rgb), 1);
+  --dim-rgb: 125, 139, 153;
+  --dim: rgba(var(--dim-rgb), 1);
+
+  --ink-rgb: 232, 242, 248;
+  --ink: rgba(var(--ink-rgb), 1);
+  --ink-dim-rgb: 152, 168, 180;
+  --ink-dim: rgba(var(--ink-dim-rgb), 1);
+  --ink-faint-rgb: 98, 112, 124;
+  --ink-faint: rgba(var(--ink-faint-rgb), 1);
+  --glow-halo-rgb: 232, 242, 248;
+  --glow-halo: rgba(var(--glow-halo-rgb), 0.5);
+
+  --fill-rgb: 8, 10, 14;
+  --fill: rgba(var(--fill-rgb), 0.82);
+  --edge-rgb: 86, 215, 255;
+  --edge: rgba(var(--edge-rgb), 0.22);
+  --line-rgb: 86, 215, 255;
+  --line: rgba(var(--line-rgb), 0.55);
+
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --ui: "Rajdhani", "JetBrains Mono", sans-serif;
+
+  /* the one glow knob, GLOW in .env scaled to 0..1.5; 0 turns the whole glow off */
+  --glow: 1;
+
+  /* the annunciator tick: MAJOR_FLASHING alternates every 75 ms in-game */
+  --tick: 75ms;
+}
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("/assets/fonts/rajdhani-w500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("/assets/fonts/rajdhani-w600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("/assets/fonts/rajdhani-w700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background: transparent;
+}
+
+body {
+  margin: 0;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  overflow: hidden;
+}
+
+.wall {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+.wall-off {
+  display: none;
+}
+
+.wall-on {
+  display: block;
+  position: absolute;
+  inset: 0;
+}
+
+
+/* one panel: a square with a border, a fill, a label, and a value */
+.panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  background: var(--fill);
+  border: 1px solid var(--edge);
+  border-radius: 2px;
+  /* A percentage here would resolve against the 1920 px wall, not the panel: 4 % was 76.8 px of
+     padding inside a 70 px cell, and a border-box cannot be smaller than its own padding, so every
+     panel grew to 156 px and painted over its neighbours. The page sets the pad per panel. */
+  padding: var(--panel-pad, 6px);
+  overflow: hidden;
+}
+
+.panel[data-accent="nav"] { border-color: rgba(var(--nav-rgb), 0.3); }
+.panel[data-accent="warn"] { border-color: rgba(var(--warn-rgb), 0.32); }
+.panel[data-accent="danger"] { border-color: rgba(var(--danger-rgb), 0.38); }
+.panel[data-accent="quantum"] { border-color: rgba(var(--quantum-rgb), 0.34); }
+.panel[data-accent="life"] { border-color: rgba(var(--life-rgb), 0.32); }
+.panel[data-accent="foot"] { border-color: rgba(var(--foot-rgb), 0.32); }
+.panel[data-accent="dim"] { border-color: rgba(var(--dim-rgb), 0.24); }
+
+.panel .panel-label {
+  /* The name and its unit share this line, so it is a row rather than a block: `ALT  m` reads as
+     one instrument, and the unit no longer sits under the value where it looked like a footnote. */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  align-items: baseline;
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: var(--label-size, 12px);
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.panel .panel-label .panel-name {
+  font-size: var(--label-size, 12px);
+}
+
+/* A unit keeps its own case and spacing: `km/h`, `%` and `m` are the unit's own meaning, and the
+   page measures this line at these same numbers. */
+.panel .panel-label .panel-unit {
+  font-family: var(--mono);
+  font-size: var(--label-size, 12px);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-dim);
+}
+
+.panel .panel-value {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-size: var(--value-size, 34px);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel .panel-value[data-state="normal"] { color: var(--ink); }
+.panel .panel-value[data-state="warning"] { color: var(--warn); text-shadow: 0 0 calc(5px * var(--glow)) rgba(var(--warn-rgb), 0.45); }
+.panel .panel-value[data-state="danger"] { color: var(--danger); text-shadow: 0 0 calc(6px * var(--glow)) rgba(var(--danger-rgb), 0.55); }
+.panel .panel-value[data-state="none"] { color: var(--ink-faint); }
+.panel .panel-value[data-state="critical"] { color: var(--danger); text-shadow: 0 0 calc(8px * var(--glow)) rgba(var(--danger-rgb), 0.7); }
+
+
+/* one pulse, shared by everything that flashes, stepped to the 75 ms annunciator tick */
+@keyframes pulse {
+  0% { opacity: 1; }
+  50% { opacity: 0.42; }
+  100% { opacity: 1; }
+}
+
+.panel .panel-value[data-pulse="true"] { animation: pulse calc(var(--tick) * 4) steps(4, end) infinite; }
+
+.panel .panel-ratio {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--nav);
+  opacity: 0.85;
+}
+
+.panel .panel-lamp {
+  position: absolute;
+  top: 8%;
+  right: 8%;
+  width: 10px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--ink-faint);
+}
+
+.panel .panel-lamp[data-lamp="off"] { background: rgba(var(--dim-rgb), 0.25); }
+.panel .panel-lamp[data-lamp="nominal"] { background: var(--life); }
+.panel .panel-lamp[data-lamp="caution"] { background: var(--warn); }
+.panel .panel-lamp[data-lamp="warning"] { background: var(--danger); }
+.panel .panel-lamp[data-pulse="true"] { animation: pulse calc(var(--tick) * 4) steps(4, end) infinite; }
+
+/* The ship panel's own parts. The frame covers the whole panel because the server projected
+   the model into the panel's own px, below a strip it reserved for the name: an SVG that
+   flowed between the text lines would be squeezed to nothing by the panel's flex column. */
+.panel .ship-name {
+  position: absolute;
+  left: 5%;
+  top: 12%;
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--nav);
+  white-space: nowrap;
+}
+
+.panel .ship-frame { position: absolute; inset: 0; overflow: hidden; }
+
+.panel .ship-frame svg { display: block; overflow: visible; }
+
+.panel .ship-frame path { fill: none; stroke: var(--nav); stroke-width: 1.2; stroke-linecap: round; }
+
+.panel .ship-frame path[data-part="arc"] { stroke: var(--danger); stroke-width: 2; }
+
+/* Edges the game reported as damage — a power group off, a body outside the suit's safe bands.
+   The server draws that pass last, and this is heavier than the hull rather than a different hue:
+   the same red the lamps and shield arcs use is the only red the wall already means "bad". */
+.panel .ship-frame path[data-part="damage"] { stroke: var(--danger); stroke-width: 2.4; opacity: 1; }
+
+.panel .ship-frame circle { fill: var(--danger); }
+
+.panel .ship-foot {
+  position: absolute;
+  left: 5%;
+  bottom: 5%;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.panel .ship-foot em { color: var(--quantum); }
+
+.panel .ship-unknown {
+  position: absolute;
+  right: 5%;
+  bottom: 5%;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--warn);
+  white-space: nowrap;
+}
+
+.panel .panel-value[data-derived="true"] { color: var(--quantum); }
+
+/* The stick cell. Same language as the /hotas page — a reach ring, a dead-zone ring, a knob — at
+   whatever size the layout gave the panel, so nothing here is a fixed size. An unpressed chip is
+   only an outline; a pressed one is the warn orange, the same reading as a warning panel. */
+.panel .stick-frame { position: absolute; inset: 0; overflow: hidden; }
+
+.panel .stick-frame svg { display: block; overflow: visible; }
+
+.panel .stick-frame line { stroke: rgba(var(--line-rgb), 0.18); stroke-width: 1; stroke-dasharray: 3 4; fill: none; }
+
+.panel .stick-frame .stick-reach { stroke: var(--edge); stroke-width: 1; stroke-dasharray: 5 4; fill: none; }
+
+.panel .stick-frame .stick-dead { stroke: var(--danger); stroke-width: 1; stroke-dasharray: 2 3; fill: none; }
+
+.panel .stick-frame .stick-knob { fill: var(--nav); }
+
+.panel .stick-frame .stick-btn { fill: var(--fill); stroke: rgba(var(--line-rgb), 0.34); stroke-width: 1; }
+
+.panel .stick-frame .stick-btn[data-pressed] { fill: var(--warn); stroke: var(--warn); }
+
+/* Under each stick, the numbers the player reads back: `axis 2 · x0 y1` and the roles that axis
+   answers, or `nothing mapped`. The size comes from the cell (the page sets it as an attribute, so
+   nothing here may set a font-size or it would win over the cell's own answer); the colour is the
+   same reading as a dim value, so the words sit below the instrument rather than competing with
+   it. */
+.panel .stick-frame text { font-family: var(--mono); fill: var(--ink-dim); letter-spacing: 0.04em; }
+
+.panel .stick-frame .stick-axis { fill: var(--ink); }
+
+/* A control-panel button: the player's own word, and the word lights. One cell, so the frame is
+   the panel's own content box and the size comes from the cell, not from here — the wall asked
+   for a 1x1 panel and got this one. */
+.panel[data-kind=gamepad][data-span=1x1] .button-frame {
+  position: absolute;
+  z-index: 0;
+  left: 8%;
+  right: 8%;
+  top: 22%;
+  bottom: 8%;
+  background: var(--fill);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.panel[data-kind=gamepad][data-span=1x1] .panel-label {
+  /* The word is ON the chip, so it has to paint above the frame it sits on: the frame is
+     absolutely positioned and the label is in the panel's own column flow, and DOM order would put
+     the frame on top of the word. Naming both their layers is the only honest reading of "the
+     word lights"; neither page draws a second copy of the other's. */
+  position: relative;
+  z-index: 1;
+}
+
+.panel[data-kind=gamepad][data-span=1x1] .button-frame[data-pressed] {
+  background: color-mix(in oklab, var(--accent-color) 30%, transparent);
+  border: 1px solid var(--accent-color);
+  color: var(--ink);
+  text-shadow: 0 0 10px var(--glow-halo);
+}
+
+/* The word itself reads bright on a pressed button and faint on a dark one — the look the rest of
+   the wall uses for "this is on". The attribute is on the panel box as well as the chip, because
+   the word is the panel's own child and a sibling selector would only work in one DOM order. */
+.panel[data-kind=gamepad][data-span=1x1] .panel-name {
+  color: var(--ink-dim);
+}
+
+.panel[data-pressed] .panel-name {
+  color: var(--ink);
+  text-shadow: 0 0 10px var(--glow-halo);
+}
+
+.corner {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  background: rgba(var(--fill-rgb), 0.7);
+  border: 1px solid var(--edge);
+  border-radius: 2px;
+  padding: 4px 8px;
+}
+
+.corner .corner-mode { color: var(--nav); }
+.corner .corner-mode[data-mode="foot"] { color: var(--foot); }
+.corner .corner-mode[data-mode="none"] { color: var(--ink-faint); }
+.corner .corner-state[data-state="warning"] { color: var(--warn); }
+.corner .corner-state[data-state="danger"] { color: var(--danger); }
+
+.flash { position: fixed; inset: 0; background: var(--danger); opacity: 0; }
+
+.flash[data-event="hit"] { animation: pulse calc(var(--tick) * 8) steps(8, end) 2; }
+
+.flash[data-event="kill"] { animation: pulse calc(var(--tick) * 8) steps(8, end) 3; }
+
+.flash[data-event="none"] { animation: none; opacity: 0; }
+
+.panel-hidden { display: none; }
+
+.corner.corner-hidden { display: none; }
+
+.wall-hidden { display: none; }
+
+/* the socket died: the last frame stays, dimmed, and says so in the corner */
+.wall[data-stale="true"] { opacity: 0.55; }
+
+html[data-stale="true"] .corner .corner-mode { color: var(--warn); }
+
+.panel .ship-frame circle[data-lamp="nominal"] { fill: var(--life); }
+.panel .ship-frame circle[data-lamp="caution"] { fill: var(--warn); }
+.panel .ship-frame circle[data-lamp="warning"] { fill: var(--danger); }
+.panel .ship-frame circle[data-pulse="true"] { animation: pulse calc(var(--tick) * 4) steps(4, end) infinite; }

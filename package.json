@@ -1,0 +1,46 @@
+{
+  "name": "telemetry-overlay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Star Citizen telemetry instrument wall for OBS browser sources",
+  "homepage": "https://github.com/troubleNZ/StarCitizen-Telemetry-OBS_Overlay",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/index.ts",
+    "start": "node --env-file-if-exists=.env src/index.ts",
+    "auth": "node --env-file-if-exists=.env scripts/twitch-auth.ts",
+    "db-init": "sh ./scripts/db-init.sh",
+    "db-probe": "node --env-file-if-exists=.env scripts/db-probe.ts",
+    "db-prune": "node --env-file-if-exists=.env scripts/db-prune.ts",
+    "db-columns": "node --env-file-if-exists=.env scripts/db-columns.ts",
+    "models:fetch": "node --env-file-if-exists=.env scripts/models-fetch.ts",
+    "models:import": "node --env-file-if-exists=.env scripts/models-import.ts",
+    "models:check": "node --env-file-if-exists=.env scripts/model-check.ts",
+    "fixtures:recast": "node --env-file-if-exists=.env scripts/fixtures-recast.ts",
+    "consent-reset": "node --env-file-if-exists=.env scripts/consent-reset.ts",
+    "fixtures": "node --env-file-if-exists=.env scripts/fixtures-generate.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.13.4",
+    "@grpc/proto-loader": "^0.7.10",
+    "express": "^5.3.0",
+    "mysql2": "^3.27.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.2",
+    "draco3dgltf": "^1.5.7",
+    "meshoptimizer": "^1.3.0",
+    "typescript": "^5.9.3"
+  },
+  "allowScripts": {
+    "protobufjs@7.6.6": true
+  }
+}

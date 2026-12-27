@@ -1,0 +1,506 @@
+/*
+ * The stick reader.
+ *
+ * Same palette as the overlay and the console on purpose: a pressed button is
+ * the same orange as a warning panel. Unlike the overlay this page is for a
+ * person sitting at the browser, so it gets an opaque background.
+ *
+ * The card itself is laid out with flex; everything inside a card that has
+ * real geometry (stick panels, axis strips) draws its own SVG. Sizes here are
+ * the sizes the page's script assumes — the script owns the viewBox numbers.
+ */
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("/assets/fonts/rajdhani-w500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("/assets/fonts/rajdhani-w600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --nav: #56d7ff;
+  --warn: #ffb64a;
+  --danger: #ff4f5e;
+  --quantum: #b173ff;
+  --life: #58d78b;
+  --foot: #ff8a4c;
+  --dim: #7d8b99;
+
+  --ink: #e8f2f8;
+  --ink-dim: #98a8b4;
+  --ink-faint: #62707c;
+  --page: #0a0d11;
+  --panel: #10151b;
+  --raised: #161d24;
+  --line: #26323c;
+  --edge: rgba(86, 215, 255, 0.22);
+
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --ui: "Rajdhani", "JetBrains Mono", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html { background: var(--page); }
+
+body {
+  margin: 0;
+  padding: 22px 26px;
+  font-family: var(--ui);
+  font-weight: 500;
+  font-size: 14px;
+  color: var(--ink-dim);
+}
+
+body {
+  min-height: 100vh;
+}
+
+.title {
+  margin: 0;
+  font-weight: 700;
+  font-size: 24px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.lead {
+  margin: 10px 0 0;
+  max-width: 62em;
+  line-height: 1.5;
+  color: var(--ink-dim);
+}
+
+.notice {
+  margin: 14px 0 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--danger);
+}
+
+/* one card per controller */
+
+#pads {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin: 14px 0 0;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(78vw, 640px);
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+
+.card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+}
+
+.card-title {
+  font-weight: 600;
+  font-size: 16px;
+  letter-spacing: 0.05em;
+  color: var(--ink);
+}
+
+.card-kind {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+}
+
+.card.demo {
+  border: 1px dashed rgba(255, 182, 74, 0.45);
+}
+
+.card.demo-title {
+  color: var(--warn);
+}
+
+/* ---- sticks ---- */
+
+.sticks {
+  width: 100%;
+  display: flex;
+  gap: 14px;
+  align-items: stretch;
+  justify-content: center;
+}
+
+.stick {
+  width: 190px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stick svg {
+  width: 190px;
+  height: 190px;
+}
+
+/* the stick panel's parts, all classed, none of it inlined: the page builds
+   these with createElementNS, the look lives here like everywhere else */
+.stick svg .frame {
+  fill: var(--page);
+  stroke: var(--edge);
+  stroke-width: 1;
+}
+
+.stick svg .guide {
+  stroke: rgba(86, 215, 255, 0.18);
+  stroke-width: 1;
+  stroke-dasharray: 3 4;
+  fill: none;
+}
+
+.stick svg .reach {
+  stroke: rgba(86, 215, 255, 0.22);
+  stroke-width: 1;
+  stroke-dasharray: 5 4;
+  fill: none;
+}
+
+.stick svg .dead-zone {
+  stroke: var(--danger);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+  fill: none;
+}
+
+.stick svg .trail {
+  fill: var(--nav);
+}
+
+.stick svg .knob {
+  fill: var(--nav);
+}
+
+.card.demo svg .knob, .card.demo svg .trail {
+  fill: var(--warn);
+}
+
+.stick-cap {
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  color: var(--ink);
+}
+
+.stick-sub {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+}
+
+/* A device that is in the browser but has no pair to draw — a single-axis flight stick, say. Its
+   axes are still listed, which is the honest answer; an empty frame would read as a stick that
+   works. */
+.sticks-none {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  width: 100%;
+}
+
+/* ---- axis strips ---- */
+
+.axes {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.axes-none {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  width: 100%;
+}
+
+.axis {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.axis-label {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+  width: 100%;
+}
+
+.axis-strip {
+  position: relative;
+  width: min(58vw, 480px);
+  height: 16px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.axis-strip > * {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.axis-strip-zero {
+  width: 1px;
+  left: 50%;
+  background: var(--ink-faint);
+}
+
+.axis-strip-fill {
+  border-radius: 2px;
+}
+
+.axis-strip-fill[data-side=l] {
+  right: 50%;
+  background: var(--nav);
+}
+
+.axis-strip-fill[data-side=r] {
+  left: 50%;
+  background: var(--nav);
+}
+
+.axis-value {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+  width: 100%;
+}
+
+/* ---- buttons ---- */
+
+.buttons {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.buttons-none {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  width: 100%;
+}
+
+.buttons-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+}
+
+.btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+}
+
+.btn[data-pressed] {
+  background: rgba(255, 182, 74, 0.24);
+  border: 1px solid var(--warn);
+  color: var(--ink);
+}
+
+.btn[data-unknown] {
+  border: 1px dashed var(--line);
+  color: var(--ink-faint);
+}
+
+/* The player's own buttons. A chip is the size of a word, not of a key on a device, and the
+   raw answer sits beside the word rather than on it: the label is what the player reads, and
+   the number is what they compare against the mapping. */
+.named-buttons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 6px;
+}
+
+.named-btn {
+  width: auto;
+  min-width: 96px;
+  height: 34px;
+  border-radius: 6px;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  padding: 0 6px;
+}
+
+.named-btn .btn-key {
+  font-size: 10px;
+  color: var(--ink-dim);
+}
+
+/* ---- the console's embed ----
+
+   The console card embeds this page with `?embed=1`; hotas.js only marks the document, so the
+   compact look lives here like every other look does. What the compact version drops is what a
+   person standing in front of a page reads — its own title, and one strip per axis — and the card
+   repeats those in the player's words. What stays is what a player is actually checking: the
+   sticks, and which buttons are pressed. The frame is sized by the console card, so nothing here
+   scrolls. */
+html[data-embed="1"] {
+  background: transparent;
+}
+
+html[data-embed="1"] body {
+  padding: 8px 10px;
+}
+
+html[data-embed="1"] header {
+  display: none;
+}
+
+html[data-embed="1"] .card {
+  width: 100%;
+  padding: 8px 10px;
+  gap: 8px;
+}
+
+html[data-embed="1"] .stick {
+  width: 120px;
+}
+
+html[data-embed="1"] .stick svg {
+  width: 120px;
+  height: 120px;
+}
+
+html[data-embed="1"] .stick-cap {
+  font-size: 11px;
+}
+
+html[data-embed="1"] .stick-sub {
+  display: none;
+}
+
+html[data-embed="1"] .axis {
+  display: none;
+}
+
+html[data-embed="1"] .btn {
+  width: 20px;
+  height: 20px;
+  font-size: 9px;
+}
+
+/* A throttle lever is not centred: it travels from 0 at the near end, so its fill is drawn
+   from the left rather than from the middle the stick axes share. */
+.axis-strip-fill[data-side=t] {
+  left: 0;
+  background: var(--warn);
+}
+
+/* Same, for any role the player called `end`: the line that calls zero moves to the near end,
+   because that is where that control rests. */
+.axis-strip[data-scale=end] .axis-strip-zero {
+  left: 0;
+}
+
+/* The DPad cross: a hat is pressed, not pushed. The four directions sit in the shape of a
+   cross so the card reads as the device, and a pressed direction takes the same highlight a
+   pressed button chip does. */
+.dpad {
+  width: 100%;
+  display: grid;
+  grid-template-areas: ". up ." "left hold right" ". down .";
+  gap: 4px;
+}
+
+.dpad-up,
+.dpad-down,
+.dpad-left,
+.dpad-right {
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-faint);
+}
+
+.dpad-up { grid-area: up; }
+.dpad-down { grid-area: down; }
+.dpad-left { grid-area: left; }
+.dpad-right { grid-area: right; }
+
+.dpad-up[data-pressed],
+.dpad-down[data-pressed],
+.dpad-left[data-pressed],
+.dpad-right[data-pressed] {
+  border-color: var(--nav);
+  color: var(--ink);
+}
+
+/* The mapping the page is using, and the query that moves it: printed on the page because
+   this is the page that answers which raw index a hand is on. Hidden in the embed, where
+   the card is 300 px wide. */
+.mapping {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink-dim);
+}
+
+.mapping > * {
+  width: 100%;
+}
+
+html[data-embed="1"] .mapping {
+  display: none;
+}
+
+html[data-embed="1"] .dpad {
+  display: none;
+}

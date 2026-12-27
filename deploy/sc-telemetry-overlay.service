@@ -1,0 +1,40 @@
+# Telemetry Overlay — this machine only (the one running OBS and MariaDB).
+#
+# The bridge is never a unit on this machine, under either setting. This unit is the app.
+# The bridge process — the only branch that runs one (`BRIDGE_MODE=split`, the README's
+# branch D) — lives on the game PC, which runs Windows and gets deploy/windows/bridge.cmd.
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/sc-telemetry-overlay.service ~/.config/systemd/user/
+#   systemctl --user enable --now sc-telemetry-overlay.service
+#
+# A user unit only runs after logout-and-reboot if the user is kept logged in:
+#   sudo loginctl enable-linger trbl
+# Without linger the server stops when the seat is released, and OBS's browser source
+# goes dark — the overlay blanks rather than showing the last values, which is the
+# honest answer, but it is not what the player wants during a stream.
+#
+# Update the Node path when mise upgrades Node, or use the shim:
+#   ExecStart=/usr/bin/env --env-file-if-exists=.env src/index.ts
+#   PATH=/home/trbl/.local/share/mise/shims:/usr/bin:/bin
+
+[Unit]
+Description=Telemetry Overlay — web server, OBS browser source, and MariaDB writer
+Documentation=file:///home/trbl/Work/projects/telemetry-overlay/README.md
+After=network-online.target mariadb.service
+Wants=network-online.target mariadb.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/trbl/Work/projects/telemetry-overlay
+# Secrets live in .env and stream state in data/. Do not run this as root: .env is 0600
+# and the consent record is 0600, and both are checked at boot.
+ExecStart=/home/trbl/.local/share/mise/installs/node/26.13.1/bin/node --env-file-if-exists=.env src/index.ts
+Restart=always
+RestartSec=3
+# Files this process creates (data/, logs) are unreadable to others by default.
+UMask=0077
+
+[Install]
+WantedBy=default.target

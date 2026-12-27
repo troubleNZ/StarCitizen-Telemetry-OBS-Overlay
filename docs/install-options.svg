@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1360 1080" role="img" aria-label="Install options flowchart: if the game and OBS share one PC, branch A, the shipped default; otherwise pick the PC that runs the project — B on the game PC, C on the streaming PC reading the game across the LAN, or D split with a tiny agent on the game PC.">
+  <rect width="1360" height="1080" fill="#10161c"/>
+
+  <!-- title -->
+  <text x="36" y="36" font-size="21" font-weight="700" fill="#e8f2f8" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Telemetry Overlay — where does it run?</text>
+  <text x="36" y="60" font-size="13" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Pick one leaf. Only .env keys, one game option, and one firewall rule differ.</text>
+  <text x="36" y="78" font-size="13" fill="#56d7ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Nothing is ever sent back into the game — "Game Telemetry Actions" stays off in every branch.</text>
+
+  <!-- start box -->
+  <rect x="420" y="92" width="520" height="52" rx="8" fill="#161e26" stroke="#33485a"/>
+  <text x="680" y="116" text-anchor="middle" font-size="13.5" fill="#e8f2f8" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">One copy of the repo. Node &#x2265; 24 on any PC that runs part of it.</text>
+  <text x="680" y="134" text-anchor="middle" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">.env: 0600, LF endings, random tokens, no secrets in argv or logs.</text>
+  <line x1="680" y1="144" x2="680" y2="158" stroke="#5d6f7c" stroke-width="2"/>
+  <polygon points="680,166 675,158 685,158" fill="#5d6f7c"/>
+
+  <!-- decision 1 -->
+  <polygon points="680,166 914,216 680,266 446,216" fill="#161e26" stroke="#7d8b99" stroke-width="1.5"/>
+  <text x="680" y="210" text-anchor="middle" font-size="14" font-weight="700" fill="#e8f2f8" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Do OBS and the game</text>
+  <text x="680" y="230" text-anchor="middle" font-size="14" font-weight="700" fill="#e8f2f8" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">share one PC?</text>
+
+  <!-- yes edge to leaf A — the shipped default -->
+  <path d="M446,216 H240 V286" fill="none" stroke="#56d7ff" stroke-width="2.5"/>
+  <polygon points="240,296 234,284 246,284" fill="#56d7ff"/>
+  <text x="350" y="206" text-anchor="middle" font-size="12" font-weight="600" fill="#56d7ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">yes</text>
+  <text x="240" y="262" text-anchor="middle" font-size="12.5" font-weight="600" fill="#56d7ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">the shipped default</text>
+
+  <!-- no edge to decision 2 -->
+  <line x1="680" y1="266" x2="680" y2="332" stroke="#5d6f7c" stroke-width="2"/>
+  <polygon points="680,340 675,332 685,332" fill="#5d6f7c"/>
+  <text x="706" y="298" font-size="12" font-weight="600" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">no</text>
+
+  <!-- decision 2 -->
+  <polygon points="680,340 948,410 680,480 412,410" fill="#161e26" stroke="#7d8b99" stroke-width="1.5"/>
+  <text x="680" y="400" text-anchor="middle" font-size="14" font-weight="700" fill="#e8f2f8" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Separate PCs.</text>
+  <text x="680" y="420" text-anchor="middle" font-size="14" font-weight="700" fill="#e8f2f8" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Which one runs this project?</text>
+
+  <!-- edges from decision 2 -->
+  <path d="M412,410 H230 V530" fill="none" stroke="#ffb64a" stroke-width="2"/>
+  <polygon points="230,540 225,530 235,530" fill="#ffb64a"/>
+  <text x="300" y="398" text-anchor="middle" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">this project here</text>
+  <line x1="680" y1="480" x2="680" y2="530" stroke="#b173ff" stroke-width="2"/>
+  <polygon points="680,540 675,530 685,530" fill="#b173ff"/>
+  <text x="742" y="506" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">this project here</text>
+  <path d="M948,410 H1135 V530" fill="none" stroke="#58d78b" stroke-width="2"/>
+  <polygon points="1135,540 1130,530 1140,530" fill="#58d78b"/>
+  <text x="1060" y="398" text-anchor="middle" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">here, plus an agent there</text>
+
+  <!-- leaf A: same PC — the shipped default -->
+  <g transform="translate(40,296)">
+    <rect width="380" height="240" rx="8" fill="#161e26" stroke="#56d7ff" stroke-width="2.5"/>
+    <text x="16" y="24" font-size="14.5" font-weight="700" fill="#56d7ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">A &#xB7; One PC &#x2014; the shipped default</text>
+    <text x="16" y="46" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Game and OBS share one machine.</text>
+    <text x="16" y="62" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Nothing crosses a network.</text>
+    <text x="16" y="88" font-size="12" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">.env on the one PC:</text>
+    <text x="16" y="106" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">BRIDGE_MODE=local  # the shipped default</text>
+    <text x="16" y="122" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">TELEMETRY_HOST=127.0.0.1  PORT=3500</text>
+    <text x="16" y="138" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">TELEMETRY_PORT=2942  HOST=127.0.0.1</text>
+    <text x="16" y="166" font-size="12.5" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">OBS browser source, this machine:</text>
+    <text x="16" y="184" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">127.0.0.1:3500/overlay?token=&#x2026;</text>
+    <text x="16" y="212" font-size="12" fill="#56d7ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Game: Star Citizen API Yes &#183; Local Services Local.</text>
+    <text x="16" y="230" font-size="12" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">No firewall rule, no consent prompt.</text>
+  </g>
+
+  <!-- leaf B: game PC -->
+  <g transform="translate(40,540)">
+    <rect width="380" height="300" rx="8" fill="#161e26" stroke="#ffb64a" stroke-width="1.5"/>
+    <text x="16" y="24" font-size="14.5" font-weight="700" fill="#ffb64a" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">B &#xB7; This project runs on the game PC</text>
+    <text x="16" y="46" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">OBS on the other PC loads the page across</text>
+    <text x="16" y="62" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">the LAN, so the app's port is LAN-bound.</text>
+    <text x="16" y="88" font-size="12" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">.env here (Windows is usual):</text>
+    <text x="16" y="106" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">BRIDGE_MODE=local</text>
+    <text x="16" y="122" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">TELEMETRY_HOST=127.0.0.1</text>
+    <text x="16" y="138" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">PORT=3500  HOST=0.0.0.0</text>
+    <text x="16" y="166" font-size="12.5" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">OBS on the streaming PC:</text>
+    <text x="16" y="184" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">http://&#x3C;game-pc&#x3E;:3500/overlay?token=&#x2026;</text>
+    <text x="16" y="214" font-size="12" fill="#ffb64a" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Needs: inbound TCP 3500 allowed on this PC &#x2014;</text>
+    <text x="16" y="230" font-size="12" fill="#ffb64a" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">the one-liner below. A launcher ships here.</text>
+    <text x="16" y="258" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">The game's own API stays on loopback.</text>
+    <text x="16" y="276" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">No consent prompt. The DB lives on this box.</text>
+  </g>
+
+  <!-- leaf C: streaming PC direct -->
+  <g transform="translate(470,540)">
+    <rect width="420" height="300" rx="8" fill="#161e26" stroke="#b173ff" stroke-width="1.5"/>
+    <text x="16" y="24" font-size="14.5" font-weight="700" fill="#b173ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">C &#xB7; Streaming PC reads the game across the LAN</text>
+    <text x="16" y="46" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">The project sits with OBS; the game's port is</text>
+    <text x="16" y="62" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">opened to the network instead.</text>
+    <text x="16" y="88" font-size="12" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">.env on the streaming PC:</text>
+    <text x="16" y="106" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">BRIDGE_MODE=local</text>
+    <text x="16" y="122" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">TELEMETRY_HOST=&#x3C;game-pc LAN address&#x3E;</text>
+    <text x="16" y="138" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">TELEMETRY_PORT=2942  PORT=3500</text>
+    <text x="16" y="164" font-size="12.5" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">OBS, this machine:</text>
+    <text x="16" y="182" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">127.0.0.1:3500/overlay?token=&#x2026;</text>
+    <text x="16" y="212" font-size="12" fill="#b173ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Needs: in-game "Local Services = External",</text>
+    <text x="16" y="228" font-size="12" fill="#b173ff" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">and inbound TCP 2942 allowed on the game PC.</text>
+    <text x="16" y="258" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Plain connection: a LAN peer who knows the passphrase</text>
+    <text x="16" y="274" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">can read this telemetry. Nothing runs on the game PC.</text>
+  </g>
+
+  <!-- leaf D: split -->
+  <g transform="translate(950,540)">
+    <rect width="370" height="300" rx="8" fill="#161e26" stroke="#58d78b" stroke-width="1.5"/>
+    <text x="16" y="24" font-size="14.5" font-weight="700" fill="#58d78b" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">D &#xB7; Split &#x2014; a tiny agent on the game PC</text>
+    <text x="16" y="46" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">The game keeps its port on loopback; the</text>
+    <text x="16" y="62" font-size="12.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">agent reads it and pushes frames to this app.</text>
+    <text x="16" y="88" font-size="12" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">.env on the streaming PC:</text>
+    <text x="16" y="106" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">BRIDGE_MODE=split</text>
+    <text x="16" y="122" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">BRIDGE_TARGET_URL=http://&#x3C;this PC&#x3E;:3500</text>
+    <text x="16" y="138" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">PORT=3500  HOST=0.0.0.0</text>
+    <text x="16" y="166" font-size="12" fill="#c8d4de" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">.env on the game PC:</text>
+    <text x="16" y="184" font-size="11.5" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">BRIDGE_TARGET_URL=&#x2026;  BRIDGE_TOKEN=&#x2026;</text>
+    <text x="16" y="214" font-size="12" fill="#58d78b" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Needs: Node &#x2265; 24 on the game PC, and one</text>
+    <text x="16" y="230" font-size="12" fill="#58d78b" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">consent answer before the first push.</text>
+    <text x="16" y="258" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">OBS: 127.0.0.1:3500/overlay?token=&#x2026;</text>
+    <text x="16" y="276" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">No game port is opened to the network.</text>
+  </g>
+
+  <!-- B and C point at the one-liner box -->
+  <path d="M230,840 V900 H292" fill="none" stroke="#ffb64a" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <polygon points="300,900 290,895 290,905" fill="#ffb64a"/>
+  <line x1="680" y1="840" x2="680" y2="862" stroke="#b173ff" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <polygon points="680,870 675,862 685,862" fill="#b173ff"/>
+
+  <!-- firewall one-liner -->
+  <rect x="300" y="870" width="760" height="116" rx="8" fill="#161e26" stroke="#ffb64a" stroke-width="1.5"/>
+  <text x="316" y="894" font-size="13.5" font-weight="700" fill="#ffb64a" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">Windows Firewall &#x2014; one line, as admin, on the game PC (B uses 3500; C repeats it with 2942)</text>
+  <text x="316" y="916" font-size="12" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">New-NetFirewallRule -DisplayName "Telemetry Overlay LAN" -Direction Inbound \`</text>
+  <text x="316" y="934" font-size="12" fill="#e8f2f8" font-family="Cascadia Mono, Consolas, DejaVu Sans Mono, monospace">  -Protocol TCP -LocalPort 3500 -Action Allow -Profile Private,Public</text>
+  <text x="316" y="960" font-size="11.5" fill="#98a8b4" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">"Private" is a network you marked trusted (a home LAN); "Public" is the default. A is unaffected.</text>
+
+  <!-- footer -->
+  <text x="36" y="1016" font-size="12" fill="#7d8b99" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">The shipped default is A: nothing crosses a network, and a new player sees the wall with the repo as it came. With a second PC, D opens no</text>
+  <text x="36" y="1034" font-size="12" fill="#7d8b99" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">game port to the network; B and C each open one. Only OVERLAY_TOKEN belongs in an OBS URL. .env is 0600 and gitignored; secrets never</text>
+  <text x="36" y="1052" font-size="12" fill="#7d8b99" font-family="Segoe UI, DejaVu Sans, Ubuntu, Verdana, sans-serif">reach argv, logs, or commits. The app never creates the DB table &#x2014; run deploy/db-init.sql yourself, or leave DB_ENABLED=false.</text>
+</svg>

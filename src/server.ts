@@ -1,0 +1,810 @@
+import path from 'node:path';
+import express, { Router, type Express, type NextFunction, type Request, type Response } from 'express';
+import type { Bridge } from './bridge.ts';
+import type { AppConfig } from './config.ts';
+import type { DbWriter } from './db.ts';
+import type { Catalogue } from './catalogue.ts';
+import type { Anchor, Layout } from './layout.ts';
+import { panelLabel, type PanelDef } from './panels.ts';
+import { DEFAULT_THEME, colorText, themeIsDefault, THEME_SLOTS, type Theme, type ThemeColor } from './theme.ts';
+import type { GameEvent, RawValue, Snapshot } from './snapshot.ts';
+import type { StatusPayload } from './status.ts';
+import { safeTokenEqual } from './ws-hub.ts';
+import type { Logger } from './logger.ts';
+import { coverage as measureCoverage, DEFAULT_CELL, gridForLayoutJson, layoutGrid, layoutJson, layoutForPreset, layoutProblem, parseLayout } from './layout.ts';
+
+/** The tag the vendored schemas were taken at, so `/healthz` can name the catalogue it speaks. */
+export const SDK_VERSION = 'sc-5.0.4';
+
+/**
+ * The app factory. Every response gets the same headers, so the security block is one place and a
+ * new route cannot forget it.
+ *
+ * CSP is same-origin plus the WS connection: the page talks to its own server and to the hub, and
+ * nothing else. There is no remote font, script or image to allow, and if one ever appears the
+ * header is what says so.
+ */
+export interface AppDeps {
+  config: AppConfig;
+  catalogue: Catalogue;
+  panels: PanelDef[];
+  /** The live layout. A getter, never a value: `PUT /api/layout` replaces it, and a snapshot taken
+      here would keep answering the boot layout forever — the "I picked a shape and it snapped back"
+      the player saw. */
+  getLayout: () => Layout;
+  /** The live bridge, or `null` under a mock replay, where there is no passphrase to submit. */
+  bridge: Bridge | null;
+  /** Persisted layout JSON, so `PUT /api/layout` can replace what `GET` returned. */
+  setLayout: (layout: Layout) => void;
+  /** The console's own status card, in the same shape the WS `status` frame carries. */
+  getStatus: () => StatusPayload;
+  /** Split-mode ingest lands here. */
+  receiveSnapshot: (snapshot: Snapshot) => void;
+  /** Recent telemetry events, newest first, for the console's event card. */
+  getEvents: () => unknown[];
+  /** Named walls under `data/layouts/`: the console saves the look it has and pulls one back.
+       The name is the player's typing and it becomes a path, so the code that opens the file is
+       the code that checks the name — these three are the only place a name is ever used. */
+  saveLayoutNamed: (name: string, layout: Layout) => string;
+  listLayoutNamed: () => string[];
+  loadLayoutNamed: (name: string) => Layout;
+  /** The MariaDB writer, or `null` when `DB_ENABLED=false` or its open failed. */
+  db: DbWriter | null;
+  /**
+   * The coverage cap in percent, as it runs now rather than as `.env` said at boot (ask 4: the
+   * console moves it). Both are optional — a caller with no cap state keeps `config.coverageCap`,
+   * which is what every test does — and `setCoverageCap` is the only writer of the running value.
+   */
+  getCoverageCap?: () => number;
+  setCoverageCap?: (percent: number) => void;
+  /** Point the game-log layer at a live game folder at run time; optional, as the cap seams are. */
+  setLogRoot?: (root: string) => string | null;
+  /**
+   * Move the mock-telemetry switch at run time. `.env` seeds the default (off: the game is the
+   * source), but the player may want the wall before the game runs or may want the live wall back
+   * without restarting the app. Optional like the other seams — a caller with no replay to switch
+   * keeps answering the route with the reason. Answers `null` when it worked, the player's reason
+   * when it did not.
+   */
+  setMockEnabled?: (on: boolean) => string | null;
+  /** Move the on-foot display switch: whether ship-only panels are hidden on foot. Answers `null`
+   * when it moved, or the player's reason; optional like the mock seam. */
+  setHideShipOnFoot?: (on: boolean) => string | null;
+  /**
+   * The palette the wall is painted in, and the one writer of it. Optional like the cap, log and
+   * mock seams: a caller with no theme state paints `DEFAULT_THEME`, which is the very palette its
+   * stylesheet already declares, so `GET /api/theme` still answers truthfully about a wall that
+   * cannot be re-coloured and `PUT /api/theme` refuses with the reason. The document is the
+   * player's own words (a named slot beside a hex or rgb value), because only the layer that owns
+   * the running palette can say which colour it did not understand.
+   */
+  getTheme?: () => Theme;
+  setTheme?: (document: unknown) => string | null;
+  /** The boot logger, so a refused push can be named in the log the player tails. */
+  log?: Logger;
+  publicDir?: string;
+}
+
+export function createApp(deps: AppDeps): Express {
+  const app = express();
+  const publicDir = deps.publicDir ?? path.resolve(import.meta.dirname, '..', 'public');
+  const baseHost = deps.config.host === '0.0.0.0' || deps.config.host === '::' ? '127.0.0.1' : deps.config.host;
+  const baseUrl = `http://${baseHost}:${deps.config.port}`;
+
+  app.disable('x-powered-by');
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'self'",
+    );
+    next();
+  });
+
+  app.use(express.json({ limit: '64kb' }));
+
+  app.get('/', (_req, res) => {
+    res.redirect('/control');
+  });
+
+  const overlayFile = path.join(publicDir, 'overlay', 'index.html');
+  const controlFile = path.join(publicDir, 'control', 'index.html');
+  const hotasFile = path.join(publicDir, 'hotas', 'index.html');
+
+  /** The wall and the console change with the layout, so neither may be cached. */
+  const sendNoCache = (res: Response, file: string): void => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.sendFile(file);
+  };
+
+  app.get(['/overlay', '/overlay/'], (_req, res) => {
+    sendNoCache(res, overlayFile);
+  });
+
+  app.get(['/control', '/control/'], (_req, res) => {
+    sendNoCache(res, controlFile);
+  });
+
+  /** The stick reader needs no token: it reads the controllers the *browser*
+   * sees, not the server's data, so there is nothing on this route to guard.
+   * It is where the console links it. */
+  app.get(['/hotas', '/hotas/'], (_req, res) => {
+    /* One page, two hosts of it: the console embeds this one, so same-origin framing is
+     * allowed here while every other page keeps the blanket DENY. */
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    sendNoCache(res, hotasFile);
+  });
+
+  /** The coverage cap as it runs now: `config.coverageCap` is the boot value, the console moves
+      this one (ask 4), so every measurement in this file reads it through the seam. */
+  const capPercent = (): number => deps.getCoverageCap === undefined ? deps.config.coverageCap : deps.getCoverageCap();
+
+  app.get('/healthz', (_req, res) => {
+    const status = deps.getStatus();
+    const layout = deps.getLayout();
+    const cov = measureCoverage(layout, undefined, undefined, capPercent() / 100);
+    res.json({
+      ok: true,
+      telemetryStatus: status.connection.state,
+      panels: layout.slots.length,
+      layout: layout.preset,
+      coveragePct: Math.round(cov.fraction * 10_000) / 100,
+      sdkVersion: SDK_VERSION,
+      uptime: Math.round(process.uptime()),
+    });
+  });
+
+  // Split-mode ingest. Its own token, because this is the route the game PC can reach across the
+  // LAN: a leaked `BRIDGE_TOKEN` lets someone post snapshots, not read or rewrite the layout.
+  let rejectedPushes = 0;
+  app.post('/api/bridge/state', (req: Request, res: Response) => {
+    const header = req.headers.authorization ?? '';
+    let token = '';
+    if (header.startsWith('Bearer ')) token = header.slice(7).trim();
+    if (!token && typeof req.query.token === 'string') token = req.query.token;
+    if (!token || !safeTokenEqual(token, deps.config.bridgeToken)) {
+      /* The token never goes near a log; the count and the reason do. A blank `BRIDGE_TOKEN` sends
+         every push here, and the player's first question is always "is the game even talking to me"
+         — the answer is in the log the player tails, not in the token they pasted. */
+      rejectedPushes += 1;
+      if (rejectedPushes === 1 || rejectedPushes % 20 === 0) {
+        deps.log?.warn(
+          `Rejected ${rejectedPushes} push(es) at /api/bridge/state: the Bearer token did not match BRIDGE_TOKEN. A blank BRIDGE_TOKEN here refuses every push; the game PC's .env needs the same one as this machine.`
+        );
+      }
+      res.status(401).json({ error: 'unauthorized' });
+      return;
+    }
+    const snapshot = snapshotFromWire(req.body);
+    if (snapshot === null) {
+      res.status(400).json({ error: 'snapshot must be a snapshot object' });
+      return;
+    }
+    deps.receiveSnapshot(snapshot);
+    res.json({ ok: true, accepted: true });
+  });
+
+  const controlRouter = createControlRouter({
+    config: deps.config,
+    // §7-6: the cap is the app's running state, not a copy of the boot config, so the console's
+    // slider and the wall's own measurement cannot disagree.
+    getCoverageCap: deps.getCoverageCap,
+    setCoverageCap: deps.setCoverageCap,
+    setLogRoot: deps.setLogRoot,
+    setMockEnabled: deps.setMockEnabled,
+    setHideShipOnFoot: deps.setHideShipOnFoot,
+    // The palette is the app's running state too, so the routes read and move that same value.
+    getTheme: deps.getTheme,
+    setTheme: deps.setTheme,
+    catalogueFields: deps.catalogue.fields.map((field) => ({
+      id: field.id,
+      label: field.label,
+      kind: field.kind,
+      unit: field.unit,
+    })),
+    panels: deps.panels,
+    bridge: deps.bridge,
+    baseUrl,
+    getLayoutJson: () => JSON.parse(layoutJson(deps.getLayout())),
+    setLayout: deps.setLayout,
+    getStatus: deps.getStatus,
+    getEvents: deps.getEvents,
+    db: deps.db,
+    saveLayoutNamed: deps.saveLayoutNamed,
+    listLayoutNamed: deps.listLayoutNamed,
+    loadLayoutNamed: deps.loadLayoutNamed,
+  });
+  app.use('/api', controlRouter);
+
+  app.use(
+    express.static(publicDir, {
+      index: false,
+      redirect: false,
+      dotfiles: 'deny',
+      fallthrough: true,
+      setHeaders: (res) => {
+        res.setHeader('Cache-Control', 'no-cache');
+      },
+    }),
+  );
+
+  app.use((req, res) => {
+    if (req.path.startsWith('/api/')) {
+      res.status(404).json({ error: 'not_found' });
+    } else {
+      res.status(404).type('text/plain').send('Not found');
+    }
+  });
+
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const status =
+      typeof error === 'object' && error !== null && 'status' in error
+        ? Number((error as { status?: unknown }).status) || 500
+        : 500;
+    const message = error instanceof Error ? error.message : 'internal error';
+    if (status >= 500) console.error('Request error:', message);
+    res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: status === 400 ? 'invalid request body' : message,
+    });
+  });
+
+  return app;
+}
+
+/** The control API, mounted under `/api` so one token check covers every route. */
+export function createControlRouter(deps: ControlDeps): Router {
+  const router = Router();
+
+  const requireControlAuth = (req: Request, res: Response, next: NextFunction): void => {
+    const header = req.headers.authorization ?? '';
+    let token = '';
+    if (header.startsWith('Bearer ')) token = header.slice(7).trim();
+    if (!token && typeof req.query.token === 'string') token = req.query.token;
+    if (!token || !safeTokenEqual(token, deps.config.controlToken)) {
+      res.status(401).json({ error: 'unauthorized' });
+      return;
+    }
+    next();
+  };
+
+  router.use(requireControlAuth);
+
+  const base = deps.baseUrl.replace(/\/$/, '');
+  const overlayToken = encodeURIComponent(deps.config.overlayToken);
+  const capPercent = (): number => deps.getCoverageCap === undefined ? deps.config.coverageCap : deps.getCoverageCap();
+  const capFraction = (): number => capPercent() / 100;
+  const measure = (layout: Layout) => measureCoverage(layout, undefined, undefined, capFraction());
+  const overlayUrlFor = (name: string): string =>
+    `${base}/overlay?token=${overlayToken}&layout=${encodeURIComponent(name)}`;
+
+  router.get('/state', (_req, res) => {
+    const layout = deps.getLayoutJson();
+    res.json({
+      status: deps.getStatus(),
+      layout,
+      grid: gridForLayoutJson(layout),
+      links: {
+        overlay: `${base}/overlay?token=${overlayToken}`,
+        hotas: `${base}/hotas`,
+        // The console link carries the control token, the same way the overlay links carry theirs:
+        // a player pasting it back into a browser has to land on the page, not on a refusal.
+        console: `${base}/control?token=${encodeURIComponent(deps.config.controlToken)}`,
+      },
+    });
+  });
+
+  router.get('/layout', (_req, res) => {
+    res.json(deps.getLayoutJson());
+  });
+
+  // §7-3: the parametric shapes are generated here rather than in the page, so the console's preview
+  // and the wall are built by one implementation and cannot drift apart. The console then only moves
+  // and assigns the slots the shape produced.
+  router.get('/layout/preset', (req: Request, res: Response) => {
+    const name = typeof req.query.name === 'string' ? req.query.name : '';
+    const rawCell = typeof req.query.cell === 'string' ? Number(req.query.cell) : DEFAULT_CELL;
+    const cell = Number.isInteger(rawCell) ? rawCell : DEFAULT_CELL;
+    const anchor = typeof req.query.anchor === 'string' ? req.query.anchor : 'top-right';
+    try {
+      const layout = layoutForPreset(deps.panels, cell, name, anchor as Anchor);
+      if (layout.maxSlots === undefined && deps.config.maxSlots > 0) layout.maxSlots = deps.config.maxSlots;
+      res.json({ ok: true, layout: JSON.parse(layoutJson(layout)), grid: layoutGrid(layout), coverage: measure(layout) });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // §7-1: the console sends the whole document back after every drag, so this is the one place a
+  // placement is accepted. It validates against the real panel definitions and the grid the layout
+  // implies, and it recomputes the limit; a browser cannot post a layout that overlaps itself, hangs
+  // off the frame, names a panel that does not exist, or exceeds the area cap and any slot limit.
+  const layoutProblems = (layout: Layout): string | null => layoutProblem(layout, deps.panels, capFraction());
+
+  router.put('/layout', (req: Request, res: Response) => {
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ ok: false, error: 'layout must be an object' });
+      return;
+    }
+    try {
+      const layout = parseLayout(JSON.stringify(body));
+      const problem = layoutProblems(layout);
+      if (problem !== null) {
+        res.status(400).json({ ok: false, error: problem });
+        return;
+      }
+      deps.setLayout(layout);
+      res.json({ ok: true, layout: deps.getLayoutJson(), grid: layoutGrid(layout), coverage: measure(layout) });
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // §7-6: the coverage cap is a control, not only a boot value (ask 4). The console drags a
+  // slider; this writes the running value, which the wall and the status card then measure
+  // against. A percentage of the 1920x1080 frame, 1..100 — `COVERAGE_CAP` in `.env` seeds it at
+  // boot, and 10 % is the recommended default, which is about 11 cells of 70 px. Setting a cap
+  // the current wall already breaks is not a refusal: the wall stays as it is and the answer
+  // names the area, because "my wall is bigger than the brief" is a fact to report.
+  router.put('/coverage-cap', (req: Request, res: Response) => {
+    const body = req.body;
+    const percent = typeof body === 'object' && body !== null && !Array.isArray(body) && typeof (body as Record<string, unknown>).percent === 'number'
+      ? (body as Record<string, unknown>).percent as number
+      : Number.NaN;
+    if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
+      res.status(400).json({ ok: false, error: 'coverage cap must be a whole percent between 1 and 100' });
+      return;
+    }
+    if (deps.setCoverageCap === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no coverage cap to set — COVERAGE_CAP in .env is its only cap' });
+      return;
+    }
+    deps.setCoverageCap(percent);
+    // The new cap is reported; the wall is not re-measured here, because the status frame the
+    // console reads right after this measures through the same variable the app now holds.
+    res.json({
+      ok: true,
+      percent,
+      note: `the cap is ${percent} % of 1920x1080 — ${Math.round((percent / 100) * 1920 * 1080)} px², which is what the wall's slots have to fit under`,
+    });
+  });
+
+  // The live game folder: on Windows the registry answers for it, everywhere else the player names
+  // it — the console's field lands here. The folder is only accepted if the game has actually
+  // written into it, and the refusal says why, in the player's words.
+  router.post('/log/root', (req: Request, res: Response) => {
+    const body = req.body;
+    const root = typeof body === 'object' && body !== null && !Array.isArray(body) && typeof (body as Record<string, unknown>).root === 'string'
+      ? (body as Record<string, unknown>).root as string
+      : '';
+    if (deps.setLogRoot === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no game-log layer to point at a folder' });
+      return;
+    }
+    const refusal = deps.setLogRoot(root);
+    if (refusal !== null) {
+      res.status(400).json({ ok: false, error: refusal });
+      return;
+    }
+    res.json({
+      ok: true,
+      note: root.trim() === ''
+        ? 'the live game folder is cleared; the log card says so and the wall keeps its marks unmarked'
+        : 'the live game folder is set; the log card reads it now',
+    });
+  });
+
+  // The mock switch: `.env` seeds the default (off — the game is the source), and this route moves
+  // it for the rest of the session, which is what the control page's press lands in. Turning the
+  // replay on is the only way to see the wall before the game runs; turning it off is the way back
+  // to the live wall without restarting the app. The replay itself resumes where it left off, so
+  // the player never sees the flight restart under their hand.
+  router.put('/mock', (req: Request, res: Response) => {
+    const body = req.body;
+    const on = typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>).on
+      : undefined;
+    if (typeof on !== 'boolean') {
+      res.status(400).json({ ok: false, error: 'say which way the switch goes: {"on": true} replays the capture files, {"on": false} stops the replay' });
+      return;
+    }
+    if (deps.setMockEnabled === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no mock replay to switch — the capture files under test/fixtures are not part of it' });
+      return;
+    }
+    const refusal = deps.setMockEnabled(on);
+    if (refusal !== null) {
+      res.status(400).json({ ok: false, error: refusal });
+      return;
+    }
+    res.json({
+      ok: true,
+      on,
+      note: on
+        ? 'the mock is on: the capture files under test/fixtures replay into the wall, and the game is not the source'
+        : 'the mock is off: the wall is fed by the game, and nothing replays',
+    });
+  });
+
+  // The on-foot display switch: when on, ship-only panels are left off the wall while the player
+  // is on foot. A body without a boolean is refused rather than guessed; the status payload's
+  // `onFoot.hideShip` is what the Settings card reads back, so the card and the wall agree.
+  router.put('/on-foot', (req: Request, res: Response) => {
+    const body = req.body;
+    const hideShip = typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>).hideShip
+      : undefined;
+    if (typeof hideShip !== 'boolean') {
+      res.status(400).json({ ok: false, error: 'say what the on-foot switch should do: {"hideShip": true} hides ship-only panels on foot, {"hideShip": false} keeps them' });
+      return;
+    }
+    if (deps.setHideShipOnFoot === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no on-foot switch — the wall keeps every panel' });
+      return;
+    }
+    const refusal = deps.setHideShipOnFoot(hideShip);
+    if (refusal !== null) {
+      res.status(400).json({ ok: false, error: refusal });
+      return;
+    }
+    res.json({
+      ok: true,
+      hideShip,
+      note: hideShip
+        ? 'ship-only panels are hidden while the player is on foot'
+        : 'ship-only panels stay on the wall while the player is on foot',
+    });
+  });
+
+  // The wall's colours (ask: select them from the control page — a colour box beside each label,
+  // a 256-swatch grid, and a typed hex or rgb value). The palette is the app's run-time state
+  // like the cap and the mock switch, so this pair of routes only moves it: `GET` says what the
+  // wall is painted in and `PUT` accepts the player's own words and answers the reason when one
+  // of them is not a colour. Every colour is named here rather than guessed at, so the card's
+  // boxes, the copied values and the wall's paint are one table.
+  const themePayload = (): { ok: boolean; stock: boolean; slots: { name: string; label: string; group: string; color: ThemeColor; text: string; stockColor: ThemeColor; stockText: string }[]; colors: Theme } => {
+    const colors: Theme = deps.getTheme === undefined ? DEFAULT_THEME : deps.getTheme();
+    const slots: { name: string; label: string; group: string; color: ThemeColor; text: string; stockColor: ThemeColor; stockText: string }[] = [];
+    for (const slot of THEME_SLOTS) {
+      const color = colors[slot.name];
+      const stockColor = DEFAULT_THEME[slot.name];
+      slots.push({
+        name: slot.name,
+        label: slot.label,
+        group: slot.group,
+        color,
+        text: colorText(color),
+        stockColor,
+        stockText: colorText(stockColor),
+      });
+    }
+    return { ok: true, stock: themeIsDefault(colors), slots, colors };
+  };
+
+  router.get('/theme', (_req, res) => {
+    res.json(themePayload());
+  });
+
+  router.put('/theme', (req: Request, res: Response) => {
+    if (deps.setTheme === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no colours to change — it paints the stock stylesheet, and nothing here can re-point them' });
+      return;
+    }
+    const refusal = deps.setTheme(req.body);
+    if (refusal !== null) {
+      res.status(400).json({ ok: false, error: refusal });
+      return;
+    }
+    /* The new palette is answered in the same shape as the getter, so the card repaints from the
+       press itself and never waits for a frame. */
+    res.json(themePayload());
+  });
+
+  // §7-1 save-as: a look the player built gets a name and a file under `data/layouts/`, so a wall
+  // can be kept across sessions and pulled back by name. The document is validated by the same
+  // rules as a drag before it is written, so a saved file is always a layout the wall could draw;
+  // the name is checked where it becomes a path, in the code that owns the files.
+  router.get('/layout/saved', (_req, res) => {
+    const names = deps.listLayoutNamed();
+    res.json({
+      names,
+      urls: names.map((name) => ({ name, overlay: overlayUrlFor(name) })),
+    });
+  });
+
+  router.put('/layout/save', (req: Request, res: Response) => {
+    const name = typeof req.query.name === 'string' ? req.query.name : '';
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ ok: false, error: 'layout must be an object' });
+      return;
+    }
+    try {
+      const layout = parseLayout(JSON.stringify(body));
+      const problem = layoutProblems(layout);
+      if (problem !== null) {
+        res.status(400).json({ ok: false, error: problem });
+        return;
+      }
+      const saved = deps.saveLayoutNamed(name, layout);
+      res.json({
+        ok: true,
+        name: saved,
+        names: deps.listLayoutNamed(),
+        overlayUrl: overlayUrlFor(saved),
+        file: `data/layouts/${saved}.json`,
+      });
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // A saved wall is re-validated on load rather than trusted: a file written before a catalogue
+  // patch can name a panel that no longer exists, and the wall would half-draw it.
+  router.post('/layout/load', (req: Request, res: Response) => {
+    const name = typeof req.query.name === 'string' ? req.query.name : '';
+    try {
+      const layout = deps.loadLayoutNamed(name);
+      const problem = layoutProblems(layout);
+      if (problem !== null) {
+        res.status(400).json({ ok: false, error: `the saved wall ${name} no longer fits: ${problem}` });
+        return;
+      }
+      deps.setLayout(layout);
+      res.json({ ok: true, layout: deps.getLayoutJson(), grid: layoutGrid(layout), coverage: measure(layout) });
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  router.get('/catalogue', (_req, res) => {
+    res.json({
+      sdkVersion: SDK_VERSION,
+      fields: deps.catalogueFields,
+    });
+  });
+
+  router.get('/telemetry-status', (_req, res) => {
+    res.json(deps.getStatus().connection);
+  });
+
+  router.get('/events', (_req, res) => {
+    res.json(deps.getEvents());
+  });
+
+  // §7-4: the picker needs more than the catalogue's four columns — the panel's span, accent,
+  // group, and the field's own path, formatter kind, and thresholds, so the console shows the
+  // same numbers the formatter trips on rather than a paraphrase.
+  router.get('/panels', (_req, res) => {
+    res.json({
+      sdkVersion: SDK_VERSION,
+      panels: deps.panels.map((panel) => ({
+        id: panel.id,
+        label: panelLabel(panel, true),
+        group: panel.group,
+        modes: panel.modes,
+        span: [panel.span[0], panel.span[1]],
+        accent: panel.accent,
+        derived: panel.derive !== undefined,
+        inputs: panel.derive === undefined ? [] : panel.derive.inputs,
+        path: panel.field === undefined ? null : panel.field.path,
+        extract: panel.field === undefined ? null : panel.field.extract,
+        kind: panel.field === undefined ? null : panel.field.kind,
+        unit: panel.field === undefined ? null : panel.field.unit,
+        precision: panel.field === undefined ? null : panel.field.precision,
+        threshold: panel.field === undefined ? null : panel.field.threshold,
+      })),
+    });
+  });
+
+  // §14.4: trends are the archive's own numbers. With the DB off the routes answer empty rather
+  // than 404, so the console can say "no trend rows yet" instead of failing the whole render.
+  router.get('/stats/series', async (req: Request, res: Response) => {
+    const field = typeof req.query.field === 'string' ? req.query.field : '';
+    const window = parseDuration(typeof req.query.window === 'string' ? req.query.window : '1h');
+    const bucket = parseDuration(typeof req.query.bucket === 'string' ? req.query.bucket : '1m');
+    if (field === '' || window === null || bucket === null) {
+      res.status(400).json({ error: 'field, window and bucket are required (window=1h&bucket=1m)' });
+      return;
+    }
+    if (deps.db === null) {
+      res.json({ points: [], min: null, max: null, avg: null, last: null, samples: 0 });
+      return;
+    }
+    try {
+      const series = await deps.db.series(field, window, Math.max(2, Math.min(240, Math.floor(window / bucket))));
+      let min: number | null = null;
+      let max: number | null = null;
+      let sum = 0;
+      const points: { ts: number; value: number }[] = [];
+      for (let i = 0; i < series.ts.length; i += 1) {
+        const value = series.value[i];
+        points.push({ ts: series.ts[i], value });
+        if (min === null || value < min) min = value;
+        if (max === null || value > max) max = value;
+        sum += value;
+      }
+      res.json({
+        points,
+        min,
+        max,
+        avg: points.length === 0 ? null : sum / points.length,
+        last: points.length === 0 ? null : points[points.length - 1].value,
+        samples: points.length,
+      });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  router.get('/stats/sessions', async (req: Request, res: Response) => {
+    const raw = typeof req.query.limit === 'string' ? Number(req.query.limit) : 20;
+    const limit = Number.isFinite(raw) ? Math.max(1, Math.min(100, Math.floor(raw))) : 20;
+    if (deps.db === null) {
+      res.json({ sessions: [] });
+      return;
+    }
+    try {
+      res.json({ sessions: await deps.db.sessions(limit) });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  router.get('/stats/summary', async (req: Request, res: Response) => {
+    const window = parseDuration(typeof req.query.window === 'string' ? req.query.window : '7d');
+    if (window === null) {
+      res.status(400).json({ error: 'window must look like 7d, 1h or 30m' });
+      return;
+    }
+    if (deps.db === null) {
+      res.json({ summary: null });
+      return;
+    }
+    try {
+      res.json({ summary: await deps.db.summary(window) });
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
+    }
+  });
+
+  // The passphrase is the one thing the console sends that must never appear in a log line, so it
+  // is taken from the body and handed straight to the bridge.
+  router.post('/passphrase', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const passphrase = typeof body.passphrase === 'string' ? body.passphrase : '';
+    if (passphrase === '') {
+      res.status(400).json({ error: 'passphrase must be a string' });
+      return;
+    }
+    // §7-11: under a mock replay there is no passphrase to submit, and the console says so rather
+    // than pretending the change took effect.
+    if (deps.bridge === null) {
+      res.json({ ok: false, reason: 'mock' });
+      return;
+    }
+    deps.bridge.submitPassphrase(passphrase);
+    res.json({ ok: true, connection: deps.getStatus().connection });
+  });
+
+  return router;
+}
+
+export interface ControlDeps {
+  config: AppConfig;
+  catalogueFields: { id: string; label: string; kind: string; unit: string | undefined }[];
+  panels: PanelDef[];
+  bridge: Bridge | null;
+  baseUrl: string;
+  getLayoutJson: () => unknown;
+  setLayout: (layout: Layout) => void;
+  getStatus: () => StatusPayload;
+  getEvents: () => unknown[];
+  saveLayoutNamed: (name: string, layout: Layout) => string;
+  listLayoutNamed: () => string[];
+  loadLayoutNamed: (name: string) => Layout;
+  /**
+   * The coverage cap is mutable at run time (the console drags it), so the state lives with the
+   * app that owns the layout and not with the boot config. Both are optional: a caller without
+   * cap state keeps the boot `COVERAGE_CAP`, which is what every test does.
+   */
+  getCoverageCap?: () => number;
+  setCoverageCap?: (percent: number) => void;
+  /**
+   * Point the game-log layer at a live game folder at run time (the console's field takes one,
+   * because on a non-Windows machine nothing can be auto-detected). Answers the refusal, if the
+   * folder has no `Logs/game.log` in it, or `null` when it did. Optional like the cap seams.
+   */
+  setLogRoot?: (root: string) => string | null;
+  /**
+   * Move the mock-telemetry switch at run time (the control page's press takes one, because `.env`
+   * only says where the switch starts). Answers the refusal if this app has no replay to switch, or
+   * `null` when it moved. Optional like the cap and log seams, so a caller with no mock state keeps
+   * its boot `MOCK_TELEMETRY` and the route answers with the reason.
+   */
+  setMockEnabled?: (on: boolean) => string | null;
+  /** Move the on-foot display switch; answers `null` when it moved, or the player's reason. */
+  setHideShipOnFoot?: (on: boolean) => string | null;
+  /**
+   * The palette the wall is painted in, and the one writer of it. Optional like the cap, log and
+   * mock seams: an app with no theme state paints `DEFAULT_THEME`, which is the very palette its
+   * stylesheet already declares, so `GET /api/theme` still answers truthfully about a wall that
+   * cannot be re-coloured and `PUT /api/theme` refuses with the reason. The document is the
+   * player's own words (a named slot beside a hex or rgb value), because only the layer that owns
+   * the running palette can say which colour it did not understand.
+   */
+  getTheme?: () => Theme;
+  setTheme?: (document: unknown) => string | null;
+  db: DbWriter | null;
+}
+
+/** `1h`, `30m`, `7d`, `500ms` → seconds, or `null` when the word is not a duration. */
+function parseDuration(text: string): number | null {
+  const match = /^(\d+)(ms|s|m|h|d)$/.exec(text);
+  if (match === null) return null;
+  const amount = Number(match[1]);
+  const unit = match[2] === 'ms' ? 0.001 : match[2] === 's' ? 1 : match[2] === 'm' ? 60 : match[2] === 'h' ? 3600 : 86_400;
+  return amount * unit;
+}
+
+function isScalar(value: unknown): boolean {
+  return typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean';
+}
+
+/** Every JSON value a snapshot's `values` can carry: scalars, nulls, nested messages and arrays. */
+function isRawValue(value: unknown, depth = 0): boolean {
+  if (value === null || isScalar(value)) return true;
+  if (depth > 8) return false;
+  if (Array.isArray(value)) return value.every((entry) => isRawValue(entry, depth + 1));
+  if (typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).every((entry) => isRawValue(entry, depth + 1));
+  }
+  return false;
+}
+
+/**
+ * A snapshot off the wire, shape-checked rather than trusted.
+ *
+ * The bridge is a LAN neighbour, so this is the one place a body could carry anything at all. Every
+ * value is JSON-checked recursively — a real snapshot carries `{current, max}` gauges,
+ * `{enabled, active}` availability pairs, arrays and nested messages — and the fields the renderer
+ * reads are checked; the rest is copied as-is because the renderer only ever looks up ids it
+ * already has.
+ */
+export function snapshotFromWire(body: unknown): Snapshot | null {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
+  const record = body as Record<string, unknown>;
+  if (record.mode !== 'ship' && record.mode !== 'foot' && record.mode !== 'none') return null;
+  if (typeof record.values !== 'object' || record.values === null || Array.isArray(record.values)) return null;
+  const values = record.values as Record<string, unknown>;
+  for (const [, value] of Object.entries(values)) {
+    if (!isRawValue(value)) return null;
+  }
+  if (!Array.isArray(record.events)) return null;
+  const events: GameEvent[] = [];
+  for (const event of record.events as unknown[]) {
+    if (typeof event !== 'object' || event === null || Array.isArray(event)) return null;
+    const entry = event as Record<string, unknown>;
+    if (typeof entry.type !== 'string' || typeof entry.at !== 'number') return null;
+    events.push({ type: entry.type, at: entry.at });
+  }
+  const optional = (key: string): number | null => {
+    const value = record[key];
+    return typeof value === 'number' && Number.isInteger(value) ? value : null;
+  };
+  const menuOpen = record.menuOpen;
+  return {
+    seq: optional('seq'),
+    gameTimeUnixMs: optional('gameTimeUnixMs'),
+    universeTimeMs: typeof record.universeTimeMs === 'number' ? record.universeTimeMs : Date.now(),
+    receivedAt: typeof record.receivedAt === 'number' ? record.receivedAt : Date.now(),
+    mode: record.mode,
+    actorPresent: record.actorPresent === true,
+    menuOpen: typeof menuOpen === 'boolean' ? menuOpen : null,
+    values: values as Record<string, RawValue>,
+    events,
+  };
+}

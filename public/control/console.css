@@ -1,0 +1,1307 @@
+@font-face {
+  font-family: "Rajdhani";
+  src: url("/assets/fonts/rajdhani-w600.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Rajdhani";
+  src: url("/assets/fonts/rajdhani-w700.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/assets/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  font-weight: 400 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+/*
+ * The console. Unlike the overlay this page is for a person to read, so it gets a background, a
+ * scrollbar and a layout that reflows. The palette is the overlay's, so a card that says DANGER is
+ * the same red as a panel that says DANGER.
+ */
+
+:root {
+  --nav: #56d7ff;
+  --warn: #ffb64a;
+  --danger: #ff4f5e;
+  --quantum: #b173ff;
+  --life: #58d78b;
+  --foot: #ff8a4c;
+  --dim: #7d8b99;
+
+  --ink: #e8f2f8;
+  --ink-dim: #98a8b4;
+  --ink-faint: #62707c;
+  --panel: #10151b;
+  --raised: #161d24;
+  --line: #26323c;
+  --page: #0a0d11;
+
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --ui: "Rajdhani", "JetBrains Mono", sans-serif;
+}
+
+* { box-sizing: border-box; }
+
+html { background: var(--page); }
+
+body {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* The body's own class only namespaces the rules below; the on/off switch is the inner div's. */
+.console {
+  color: var(--ink);
+  font-family: var(--mono);
+}
+
+.console-on {
+  display: block;
+  position: fixed;
+  inset: 0;
+  overflow: auto;
+  padding: 18px 20px 26px;
+  background: var(--page);
+  font-family: var(--ui);
+}
+
+.console-off { display: none; }
+
+.console h1 {
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 21px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+  margin: 0;
+}
+
+.console-head { display: flex; flex-direction: column; gap: 4px; margin: 0 0 14px; }
+
+.console-head h2 { font-weight: 600; font-size: 13px; color: var(--ink-dim); margin: 0; }
+
+/* ---- cards ------------------------------------------------------------------ */
+
+/* One panel per row. The cards are a reading list, not a dashboard: side-by-side cards of
+   different heights left a hole under every short one, so each card now takes the full width
+   in reading order and the page is the only scroller. The grip moves a card above or below
+   another; the order is still the flat `cardOrder` the tab groups read. */
+.console-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* The map and the panel list are two halves of one drag surface, so they share a row on the
+   Overlay tab while every other card keeps the single-column reading order. The wrapper stays a
+   direct child of the grid: a card grip still sees both cards by their own boxes, and a narrow
+   window stacks them back into one column without rebuilding anything. */
+.console-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+  align-items: start;
+  gap: 14px;
+  min-width: 0;
+}
+.console-pair > .console-card { min-width: 0; }
+
+/* ---- the tab group ----------------------------------------------------------- */
+
+/* Seventeen cards on one page is a reading list no one scrolls to find one panel in, so the
+   cards live in three groups and one is on the page at a time — see `TAB_CARDS` in the script
+   for which card belongs to which. A closed group is `hidden`: still in the DOM, so its cards
+   keep their scroll offsets, their dismissals and the fields the player typed, and coming back
+   finds them exactly as they were left. `.console-grid` would beat the hidden attribute's own
+   rule, so the switch is stated here. */
+.console-grid[hidden] { display: none; }
+
+/* The bar is full width: three tabs share the row, and the manual refresh button sits beside
+   them. The page reads the server once at launch and on that press — nothing here runs on a
+   timer. */
+.console-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+  margin: 0 0 14px;
+}
+
+.console-tabbar {
+  display: flex;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  gap: 6px;
+  margin: 0;
+}
+
+.console-refresh {
+  appearance: none;
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--nav);
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.console-refresh:hover { color: var(--ink); border-color: var(--nav); }
+
+.console-tab {
+  appearance: none;
+  flex: 1;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--ink-dim);
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 13px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+.console-tab:hover { color: var(--ink); border-color: var(--nav); }
+
+/* The open group, so the player always knows which cards are the rest of the page. */
+.console-tab[data-active] {
+  background: var(--raised);
+  border-color: var(--nav);
+  color: var(--ink);
+}
+
+/* ---- a row of cards, side by side ------------------------------------------- */
+
+/* The move button can put a card beside another instead of below it, and the cards in such a
+   row share the row's room: each takes its own content's width (`flex-basis: auto`) and grows
+   toward its neighbour, so a pair is read side by side and a long line is read across its card
+   instead of behind that card's own thumb. A row never squeezes a card: `flex-shrink: 0` is the
+   whole answer to "would the third one fit?" — when three cards' content cannot fit at a
+   readable 220 px each, the row simply runs past the page's border and the PAGE grows its own
+   horizontal scrollbar under the row. A card's hand-set width (the border grab in the script)
+   is an inline style and wins over this share.
+
+   Only the page scrolls down, so a card in a row is never given a vertical thumb: the row pins
+   its cards at its own top edge, and any thumb a card grows is its horizontal one, under its
+   own bottom edge, level with the row. */
+.console-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: start;
+  gap: 14px;
+  overflow: visible;
+}
+.console-row > .console-card {
+  flex-grow: 1;
+  flex-shrink: 0;
+  flex-basis: auto;
+  min-width: 220px;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+/* Below the width where a row would be two readable cards, a row is read as a column — the
+   same stacking `.console-pair` does. */
+@media (max-width: 980px) {
+  .console-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .console-row > .console-card {
+    flex-grow: 0;
+    flex-shrink: 0;
+    flex-basis: auto;
+    width: auto;
+    min-width: 0;
+    overflow-y: auto;
+  }
+}
+
+/* ---- the update warning ------------------------------------------------------ */
+
+/* Only painted when the app's own check found a newer published release, so this needs no
+   timer: the fade asks for attention while the page is read, then settles. The card it points
+   at is on the Settings tab, and the press in the script goes there. */
+.console-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 12px 11px;
+  margin: 0 0 12px;
+  background: var(--raised);
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  animation: console-alert-fade 9s ease-in-out infinite;
+}
+.console-alert[hidden] { display: none; }
+
+.console-alert h3 {
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  color: var(--warn);
+  margin: 0;
+}
+
+.console-alert p {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+  margin: 0;
+}
+
+.console-alert button {
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ink-dim);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.console-alert button:hover { color: var(--ink); border-color: var(--nav); }
+
+@keyframes console-alert-fade {
+  0% { opacity: 0; }
+  6% { opacity: 1; }
+  72% { opacity: 1; }
+  100% { opacity: 0.55; }
+}
+
+.console-card {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 12px 14px 14px;
+  /* A card expands to fit its own text: there is no reading window or inner vertical scroll
+     hiding the rest of a list, and the page's own scrollbar is the only one that goes down.
+     Both axes stay `auto` for the wide lines the page still keeps whole: a picker line, a path
+     or an address scrolls across the bottom of its card instead of overflowing the page. */
+  overflow: auto;
+}
+
+/* The title bar is the card's control surface: the title, the grip that moves the card, and the
+   button that dismisses it. They live in the bar rather than under it on purpose — a dismissed
+   card is the bar and nothing else, so the control that brings a card back would be hidden with
+   the body if it were anywhere below. A press on the bar moves the card; a press on the card's
+   body still grabs a panel, so the two are different surfaces. */
+.console-card .card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+}
+.console-card .card-head h3 { margin: 0; flex-shrink: 0; }
+
+/* The grip. `flex-shrink: 0` is the point: a grip the bar squashes is a control the player
+   cannot press any more. */
+.console-card .card-handle {
+  display: inline-block;
+  flex-shrink: 0;
+  order: 2;
+  margin: 0;
+  padding: 2px 10px;
+  background: var(--raised);
+  border: 1px dashed var(--line);
+  border-radius: 3px;
+  color: var(--ink-faint);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: grabbing;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+/* A card being dragged dims in place until it is dropped; the card under the pointer draws the
+   edge the dragged card will land against — its top half means above it, its bottom half below,
+   its left or right side means beside it, which is the move that makes a row. The edge is an
+   inset shadow so drawing it neither grows the card nor changes its measured height, which would
+   move the cards below it under the pointer mid-drag. */
+.console-card.dragging { outline: 2px solid var(--nav); outline-offset: 2px; opacity: 0.55; }
+.console-card[data-drop="before"] { box-shadow: inset 0 3px 0 0 var(--nav); }
+.console-card[data-drop="after"] { box-shadow: inset 0 -3px 0 0 var(--nav); }
+.console-card[data-drop="left"] { box-shadow: inset 0 0 0 3px var(--nav); }
+.console-card[data-drop="right"] { box-shadow: inset 3px 0 0 0 var(--nav); }
+
+/* The dismiss button, and the one way back once a card is dismissed. */
+.console-card .card-collapse {
+  display: inline-block;
+  flex-shrink: 0;
+  order: 3;
+  padding: 2px 8px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--ink-dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 400;
+  cursor: pointer;
+}
+.console-card .card-collapse:hover { color: var(--ink); border-color: var(--nav); }
+
+/* The body wrapper exists only so that dismissing a card is one rule. `display: contents` makes
+   it not a box at all, so the map, the picker lines and the controls stay flex items of the card
+   itself — and the rule below does make it a box, which takes its whole subtree with it. */
+.console-card .card-body { display: contents; }
+
+/* A dismissed card keeps its title bar, with the grip and the expand button in it, and shows
+   nothing else: it takes a header's height, not an empty hole. */
+.console-card.collapsed { padding: 8px 12px; min-height: 0; }
+.console-card.collapsed .card-body { display: none; }
+
+/* Every card now spans the full single column; these variant classes still name the cards that
+   carry more than text (the layout map, the long picker, the framed stick reader) but no longer
+   reserve extra columns or a fixed height. They expand around their own contents like the rest,
+   so the picker is a long card rather than a 760 px window over one and the frame sits inside
+   the card's full height. */
+
+.console-card iframe {
+  display: block;
+  width: 100%;
+  height: 480px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+/* The other half of that card is the picker: what this browser reported, one box per control.
+   The list is display-only — it is there so the numbers in the boxes mean these lines rather
+   than another numbering — and the boxes are the same card's own inputs the save box is. The
+   card expands to fit all of them, the frame stays at its full height, and the reader inside
+   the frame keeps its own scroll for the strips a second device adds. */
+.console-card-stick .device-list { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.console-card-stick .device-row { display: flex; flex-direction: column; gap: 1px; }
+.console-card-stick .device-head { font-family: var(--ui); font-weight: 600; font-size: 12px; color: var(--ink-dim); white-space: nowrap; }
+.console-card-stick .device-axis { font-family: var(--mono); font-size: 11px; color: var(--ink-dim); white-space: nowrap; }
+.console-card-stick .device-note { font-family: var(--mono); font-size: 11px; color: var(--warn); white-space: nowrap; }
+
+.console-card-stick .control-rows { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.console-card-stick .control-row { display: flex; gap: 8px; align-items: center; }
+.console-card-stick .control-role { font-family: var(--ui); font-size: 12px; color: var(--ink-dim); white-space: nowrap; }
+.console-card-stick input {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 2px 5px;
+  width: 118px;
+}
+
+.console-card-stick input::placeholder { color: var(--ink-faint); }
+.console-card-stick textarea { min-height: 56px; }
+
+.console-card h3 {
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+  margin: 0 0 8px;
+}
+
+.console-card h3[data-accent="nav"] { color: var(--nav); }
+.console-card h3[data-accent="warn"] { color: var(--warn); }
+.console-card h3[data-accent="danger"] { color: var(--danger); }
+.console-card h3[data-accent="quantum"] { color: var(--quantum); }
+.console-card h3[data-accent="life"] { color: var(--life); }
+.console-card h3[data-accent="foot"] { color: var(--foot); }
+.console-card h3[data-accent="dim"] { color: var(--dim); }
+
+.console-card p { color: var(--ink-dim); margin: 0 0 8px; }
+
+.console-card dl { margin: 0; display: grid; grid-template-columns: 1fr 1.4fr; gap: 2px 12px; }
+
+.console-card dt {
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+/* Nothing inside a card is its own scroll container: an entry that is wider than the card keeps
+   its whole line and makes the CARD scroll sideways instead, so there is one thumb across the
+   bottom of the card rather than a sliver of one under every row. A card with nothing wider
+   than it never grows, so it never shows that bar. */
+.console-card dd {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.console-card dd[data-tone="bad"] { color: var(--danger); }
+.console-card dd[data-tone="warn"] { color: var(--warn); }
+.console-card dd[data-tone="ok"] { color: var(--life); }
+.console-card dd[data-tone="dim"] { color: var(--ink-faint); }
+
+.console-card ul { display: block; list-style: none; margin: 0; padding: 0; }
+
+/* A list keeps its widest line as its own box, which is what makes the CARD the scroller: the
+   card's `overflow: auto` then grows a thumb across its bottom rather than each entry getting
+   one. Only lines that really are longer than the card widen the box, so a card whose entries
+   fit never grows and never shows a horizontal thumb. */
+.console-card ul { min-width: max-content; }
+
+.console-card li {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.console-card li[data-tone="bad"] { color: var(--danger); }
+.console-card li[data-tone="warn"] { color: var(--warn); }
+.console-card li[data-tone="ok"] { color: var(--life); }
+
+.console-card pre {
+  display: block;
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-dim);
+  /* Explained text below a card wraps to fit: a line the page would cut off is a line the
+     player cannot read. `pre-wrap` keeps the line breaks an example already has, and the card
+     expands to show the rest rather than hiding it behind an inner vertical scrollbar. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+.console-card pre code { color: var(--nav); font-family: var(--mono); }
+
+.console-card pre[data-tone="bad"] { color: var(--danger); border-color: var(--danger); }
+
+.console-card .console-card {
+  display: block;
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-dim);
+  /* Same rule as `pre`: a note that does not fit wraps and keeps its own line breaks, and the
+     card it sits in scrolls for the rest. Nothing here is allowed to end in three dots. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+/* ---- coverage --------------------------------------------------------------- */
+
+.console-card.coverage {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  border: 1px solid var(--line);
+}
+
+.console-card.coverage strong {
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 600;
+  color: var(--nav);
+}
+
+.console-card.coverage strong[data-tone="warn"] { color: var(--warn); }
+.console-card.coverage strong[data-tone="bad"] { color: var(--danger); }
+
+.console-card.coverage em { color: var(--ink-faint); font-size: 11px; letter-spacing: 0.05em; }
+
+.console-card.coverage span { color: var(--ink-dim); font-size: 11px; }
+
+.console-card.coverage span[data-tone="bad"] { color: var(--danger); }
+
+.console-card.coverage span[data-tone="warn"] { color: var(--warn); }
+
+
+/* the over-cap warning, painted as a card inside the coverage card */
+.console-card.coverage .console-card {
+  display: block;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  background: var(--raised);
+  border: 1px solid var(--danger);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--danger);
+  /* The reason a wall was refused is a sentence the player has to read in full, so it wraps and
+     scrolls rather than ending in three dots. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+/* The cap control: a label that says what the number does, and a track the player drags. The
+   knob carries the number it is holding, so the card shows the same figure the route was sent. */
+.console-card.coverage .console-coverage-control {
+  display: block;
+  flex-shrink: 0;
+  width: 100%;
+  margin: 10px 0 0;
+}
+
+/* The recommended mark: 10 % sits at (10-1)/99 of the track, the same arithmetic the knob uses,
+   so the default is visible as a notch rather than something the player has to remember. */
+.console-card.coverage .console-slider {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 22px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  cursor: grab;
+}
+.console-card.coverage .console-slider::before {
+  content: '';
+  position: absolute;
+  left: 9.09%;
+  top: 3px;
+  bottom: 3px;
+  width: 1px;
+  background: var(--life);
+}
+
+/* The knob is `left`-positioned by the page because that is where the pointer is; it is never
+   animated, because a cap that moved is a fact, not a transition to soften. */
+.console-card.coverage .console-slider b {
+  position: absolute;
+  top: 0;
+  min-width: 34px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  background: var(--nav);
+  color: var(--page);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: grabbing;
+}
+
+/* ---- layout ----------------------------------------------------------------- */
+
+
+/* ---- layout ----------------------------------------------------------------- */
+
+/* The editor card grows to fit its own content: the map, the read-out and the preset buttons all
+   have to be visible at once, because the player clicks the button they can see. */
+.console-card.layout { display: flex; flex-direction: column; gap: 10px; user-select: none; -moz-user-select: none; -webkit-user-select: none; }
+
+/* the live preview: one cell per grid cell, so the gutters are the grid's own background.
+   `flex-shrink: 0` is the point: the card is a flex column, and a shrinking map is what turned the
+   preview back into a sliver — the map keeps the height its own aspect-ratio asks for. */
+/* In the side-by-side pair the map takes its card's width and keeps the grid's aspect ratio; the
+   ordinary card border and overflow contain it so a wide grid never pushes the card sideways. */
+.console-map {
+  display: grid;
+  flex-shrink: 0;
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  overflow: hidden;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.console-map i {
+  position: relative;
+  display: block;
+  background: transparent;
+}
+
+.console-map i::before { content: ""; display: block; padding-top: 100%; }
+
+/* The number a painted cell carries is the picker's own line number for that panel, so the player
+   can find one panel among 140 lines by looking at the wall. The label is decoration: it never
+   takes the drag, and it never takes a selection. */
+.console-map i span {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--ink);
+  pointer-events: none;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+
+.console-map i[data-kind="painted"] { background: var(--nav); opacity: 0.5; }
+.console-map i[data-kind="ship"] { background: var(--quantum); opacity: 0.8; }
+.console-map i[data-kind="foot"] { background: var(--foot); opacity: 0.8; }
+.console-map i[data-kind="unplaced"] { background: var(--danger); opacity: 0.9; }
+.console-map i[data-kind="drag"] { background: var(--nav); opacity: 0.9; outline: 1px dashed var(--ink); outline-offset: -1px; }
+.console-map i[data-kind="bad"] { background: var(--danger); opacity: 0.95; }
+
+/* A placed square held off the map is heading for removal: same danger as a collision but pale and
+   dashed, so "release here and it goes back to the picker" reads as different from "taken". */
+.console-map i[data-kind="drop"] { background: var(--danger); opacity: 0.45; outline: 1px dashed var(--danger); outline-offset: -1px; }
+
+/* The pairing: when a Used row in the Panels card is highlighted, the boxes that panel owns here
+   are highlighted with the same ring, so the player can see which box on the wall a line is the
+   box of. The ring is the brightest thing on the page and it is drawn inside the cell, so
+   highlighting never moves the grid; `z-index` is here so a ring is not overdrawn by the next
+   cell's background, and the name it shares with the row is the reason the two are one thing. */
+.console-map i[data-highlight="true"] { outline: 2px solid var(--ink); outline-offset: -2px; z-index: 1; }
+
+/* The picker and the map are the two halves of one drag, and a drag is not a selection: Firefox
+   treats a press on a line of text as the start of a text selection, which painted a blue band
+   across the card every time the player moved a panel. `user-select: none` says the same thing in
+   the stylesheet, and `touch-action: none` keeps a touch drag from being read as a scroll. The
+   links card stays selectable on purpose — its URLs are meant to be copied by hand. */
+.console-card.picker {
+  gap: 10px;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+.console-card.picker h3,
+.console-card.picker p { user-select: none; -moz-user-select: none; -webkit-user-select: none; }
+
+/* The filters sit above the two lists, each with its own accent so the four questions the player
+   can ask — name, size, telemetry group, data type — read as different controls rather than one
+   grey toolbar. The caption and the top edge carry the colour; the value stays ink for reading. */
+.picker-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  min-width: 0;
+}
+.picker-filter {
+  --filter-accent: var(--ink-dim);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 0 1 132px;
+}
+.picker-filter[data-filter="name"] { --filter-accent: var(--nav); flex: 1 1 150px; }
+.picker-filter[data-filter="size"] { --filter-accent: var(--quantum); flex: 0 1 74px; }
+.picker-filter[data-filter="group"] { --filter-accent: var(--life); flex: 0 1 132px; }
+.picker-filter[data-filter="kind"] { --filter-accent: var(--warn); flex: 0 1 108px; }
+.picker-filter-label {
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--filter-accent);
+}
+.picker-filter input,
+.picker-filter select {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--filter-accent);
+  border-radius: 3px;
+  padding: 3px 6px;
+  min-width: 0;
+  width: 100%;
+}
+.picker-filter input::placeholder { color: var(--ink-faint); }
+.picker-filter input:focus,
+.picker-filter select:focus { outline: 1px solid var(--filter-accent); outline-offset: 1px; }
+.picker-clear {
+  appearance: none;
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 3px 10px;
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.picker-clear:hover { color: var(--ink); border-color: var(--nav); }
+
+/* Two columns: Available on the left, Used on the right. Each column owns one bounded scroller,
+   so both lists stay in reach of the map beside them and a drag between the columns never has to
+   travel down a 140-row page. Dropping on a column paints its border: green for add, red for
+   remove. */
+.picker-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+  align-items: start;
+}
+.picker-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 220px;
+  padding: 8px;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.picker-col[data-drop="add"] { border-color: var(--life); box-shadow: inset 0 0 0 1px var(--life); }
+.picker-col[data-drop="remove"] { border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+.console-card.picker .picker-col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0;
+}
+.picker-col-title {
+  font-family: var(--ui);
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.picker-col[data-zone="available"] .picker-col-title { color: var(--nav); }
+.picker-col[data-zone="used"] .picker-col-title { color: var(--life); }
+.picker-col-count { font-family: var(--mono); font-size: 10px; color: var(--ink-faint); }
+.console-card.picker .picker-col-hint {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--ink-faint);
+}
+.picker-list-host {
+  min-width: 0;
+  min-height: 0;
+  max-height: 620px;
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  padding-top: 4px;
+}
+.console-card.picker .picker-empty {
+  margin: 0;
+  padding: 8px 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+}
+
+.console-card.picker ul.picker-list {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  list-style: none;
+  /* Override the generic list rule: rows fit their column instead of widening the card. */
+  min-width: 0;
+}
+.console-card.picker li.picker-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 3px 4px;
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-dim);
+  white-space: nowrap;
+  cursor: grab;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.console-card.picker li.picker-item:hover { background: var(--raised); }
+.console-card.picker li.picker-item[data-tone="warn"] .panel-name { color: var(--warn); }
+
+/* The four pieces of metadata, in the order the player asked to read them: the name first, then
+   the 1x1 span, the telemetry category and the data kind. Each gets its own face, weight and
+   colour so the row can be scanned without reading every token. */
+.picker-item .panel-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ink);
+}
+.picker-item .panel-span {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--quantum);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.picker-item .panel-group {
+  flex: 0 0 auto;
+  padding: 1px 4px;
+  font-family: var(--ui);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  border-radius: 3px;
+}
+.picker-item .panel-group[data-group="flight"] { color: var(--nav); }
+.picker-item .panel-group[data-group="nav"] { color: var(--nav); }
+.picker-item .panel-group[data-group="ship"] { color: var(--life); }
+.picker-item .panel-group[data-group="power"] { color: var(--warn); }
+.picker-item .panel-group[data-group="annunciators"] { color: var(--warn); }
+.picker-item .panel-group[data-group="weapons"] { color: var(--danger); }
+.picker-item .panel-group[data-group="location"] { color: var(--quantum); }
+.picker-item .panel-group[data-group="vitals"] { color: var(--foot); }
+.picker-item .panel-group[data-group="env"] { color: var(--life); }
+.picker-item .panel-group[data-group="helmet"] { color: var(--ink-dim); }
+.picker-item .panel-group[data-group="meta"] { color: var(--dim); }
+.picker-item .panel-group[data-group="player"] { color: var(--quantum); }
+.picker-item .panel-kind {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink-dim);
+}
+.picker-item .panel-kind[data-kind="Scalar"] { color: var(--life); }
+.picker-item .panel-kind[data-kind="Ratio01"] { color: var(--nav); }
+.picker-item .panel-kind[data-kind="Bool"] { color: var(--warn); }
+.picker-item .panel-kind[data-kind="Enum"] { color: var(--quantum); }
+.picker-item .panel-kind[data-kind="Gauge"] { color: var(--foot); }
+.picker-item .panel-kind[data-kind="Count"] { color: var(--ink-dim); }
+.picker-item .panel-kind[data-kind="derived"] { color: var(--dim); font-style: italic; }
+.picker-item .panel-index {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ink-faint);
+}
+
+/* The same ring the panel's boxes carry on the map, drawn inside the row so a highlighted line
+   never changes its size: the row and the box read as one thing the player is looking at, because
+   both name the same panel. */
+.console-card.picker li.picker-item[data-highlight="true"] {
+  background: var(--raised);
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+
+/* The word that deletes: pressing it is the same removal as dragging the row back to Available,
+   reached by a press instead of a drag. Danger is the colour the remove target already uses on the
+   column border, so "this takes the panel off the wall" is the same vocabulary. It cannot shrink
+   and it never grows the row's own box, so it cannot push the card sideways. */
+.picker-item .picker-remove {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 1px 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--danger);
+  cursor: pointer;
+}
+.picker-item .picker-remove:hover { background: var(--raised); }
+
+/* The drag's shadow: pinned to the pointer's own viewport coordinates while the button is held, so
+   the player sees which panel a release would put down even when the pointer is between the two
+   columns. `pointer-events: none` is the whole point — a shadow that took the pointer's hit test
+   would answer for itself instead of for the row or cell underneath — and `position: fixed` is
+   what keeps it out of every card's box, so it never adds to the page's own scroll. The
+   translucent backdrop is the page colour at 72 %, so text under it still reads. */
+.console-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 9;
+  border: 1px dashed var(--ink);
+  border-radius: 3px;
+  background: rgba(10, 13, 17, 0.72);
+  padding: 2px 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+@media (max-width: 980px) {
+  .console-pair { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .picker-columns { grid-template-columns: minmax(0, 1fr); }
+  .picker-list-host { max-height: 360px; }
+}
+
+/* §7-1: the controls sit under the map they act on. Buttons are real `<button>` elements, so the
+   keyboard reaches them too and there is no click-through on a decorative span. */
+.console-editor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.console-editor button {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-dim);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.console-editor button:hover { color: var(--ink); border-color: var(--nav); }
+.console-editor button[data-action="undo"], .console-editor button[data-action="redo"] { color: var(--nav); }
+/* The preset button currently drawn on the wall reads as chosen, because the same list is the
+   selector now: the redundant vertical preset list is gone. */
+.console-editor button[data-selected="true"],
+.console-editor button[data-selected="true"]:hover {
+  color: var(--page);
+  background: var(--nav);
+  border-color: var(--nav);
+}
+
+/* §7-1 save-as: the name box sits with the buttons that read it, under the map it names a wall
+   for. The input takes the card's own faces rather than the browser's defaults, so a typed name
+   reads at the same size as the picker lines above it. */
+.console-save {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.console-save input {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 6px;
+  width: 150px;
+}
+
+.console-save input::placeholder { color: var(--ink-faint); }
+
+/* The button list is typed one per line, so its field is a real textarea: a single-line input
+   would join the player's lines into one and read them as one button. Same faces as the other
+   boxes so the list reads at the size the card's own text does. */
+.console-card textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 6px;
+  width: 260px;
+  min-height: 84px;
+}
+
+.console-card textarea::placeholder { color: var(--ink-faint); }
+.console-save button[data-action="save"], .console-save button[data-action="load"],
+.console-save button[data-action="set limit"], .console-save button[data-action="auto limit"] { color: var(--nav); }
+
+.console-card.layout dl { margin: 0 0 10px; display: grid; grid-template-columns: auto auto; gap: 2px 12px; }
+
+.console-card.layout ul { margin: 0 0 10px; display: block; list-style: none; padding: 0; }
+
+.console-card.layout li {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-dim);
+  /* Same truth as everywhere else on the page: the line keeps its full length and the card
+     scrolls sideways, so a preset name never loses its slot count. */
+  white-space: nowrap;
+}
+
+.console-card.layout li[data-tone="ok"] { color: var(--life); }
+.console-card.layout li[data-tone="bad"] { color: var(--danger); }
+
+/* ---- trends ----------------------------------------------------------------- */
+
+.console-card.trends { display: flex; flex-direction: column; gap: 8px; }
+
+.console-card.trends .console-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 6px 8px 8px;
+}
+
+.console-card.trends .console-card h4 {
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 12px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  margin: 0;
+}
+
+.console-card.trends .console-card svg { display: block; width: 100%; height: 42px; }
+
+.console-card.trends .console-card polyline { fill: none; stroke: var(--nav); stroke-width: 1.5; }
+
+.console-card.trends .console-card circle { fill: var(--nav); }
+
+.console-card.trends .console-card polyline[data-tone="bad"] { stroke: var(--danger); }
+.console-card.trends .console-card circle[data-tone="bad"] { fill: var(--danger); }
+
+/* ---- links ------------------------------------------------------------------ */
+
+/* A URL with a token in it is longer than a card, so the box wraps and scrolls rather than clipping
+   the tail; the player can always reach the whole string. */
+.console-card.links pre {
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  color: var(--nav);
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+.console-card.links button {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-dim);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 8px;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+
+.console-card.links button:hover { color: var(--ink); border-color: var(--nav); }
+
+.console-card.links pre[data-tone="ok"] { color: var(--life); border-color: var(--life); }
+.console-card.links pre[data-tone="warn"] { color: var(--warn); border-color: var(--warn); }
+
+.console-actions { display: none; }
+
+.console-actions-on {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 10px;
+}
+
+.console-actions-on pre {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-dim);
+  /* The note under a card is the instruction the player acts on, so it wraps and the block
+     grows: an overflow hidden here would hide half of what to do. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+
+.console-actions-on pre[data-tone="bad"] { color: var(--danger); border-color: var(--danger); }
+
+/* The wall colours card. Every colour the wall paints gets one row: the box painted in it, the
+   name beside it, and the field for the player's own hex or rgb value. The boxes are painted
+   with inline backgrounds because the page is the only place that holds the app's current
+   palette; everything else here keeps the card's own faces, so a typed `#ff9a3c` reads at the
+   size the card's text does. */
+.theme-card .theme-heading {
+  font-family: var(--ui);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--nav);
+  margin: 10px 0 4px;
+}
+
+.theme-card .theme-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  padding: 2px 0;
+}
+
+/* The colour box is a control, not decoration: pressing it arms that colour for a swatch
+   press, so it is chunky and it keeps a visible state. */
+.theme-box {
+  /* `flex: none` (0 0 auto), never bare `flex: 0 0`: that shorthand sets flex-basis to 0 and
+     ignores the width, which shrank the box to its two borders and left nothing to click. */
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+/* Outlined rather than thickened so arming never shifts the row it sits in. */
+.theme-box[armed] {
+  outline: 2px solid var(--nav);
+  outline-offset: 1px;
+}
+
+.theme-label {
+  font-family: var(--ui);
+  font-size: 13px;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.theme-card .theme-row input {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 6px;
+  width: 210px;
+  /* Same trap as the colour box: `flex: 0 0` zeroed the basis and overrode `width`. */
+  flex: none;
+}
+
+.theme-card .theme-row input::placeholder { color: var(--ink-faint); }
+.theme-card .theme-row input:focus { border-color: var(--nav); }
+
+/* The 256-swatch grid: exactly sixteen across, so the greys keep one row and the hue wheel
+   keeps rows of a lightness — a row is a hue family and a column is how light it is. The grid
+   is display-only: a press sends that colour's numbers to the app, where it is actually applied.
+   It is a fixed 16 × 14 px grid, so it cannot overflow even the narrowest console. */
+.theme-swatches {
+  display: grid;
+  grid-template-columns: repeat(16, 14px);
+  gap: 2px;
+  margin: 0;
+}
+
+.theme-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+/* The line under the grid says which colour the next swatch answers for, and names what to do
+   when a swatch is pressed before any colour is armed, so a press is never silent. */
+.theme-armed-note {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink-dim);
+  margin: 6px 0 0;
+}
+
+.theme-armed-note[data-tone="armed"] { color: var(--nav); }
+.theme-armed-note[data-tone="warn"] { color: var(--warn); }
+
+/* The reset control sits with the grid it belongs to, with the same faces as the other
+   card buttons. */
+.theme-card button {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-dim);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 8px;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+
+.theme-card button:hover { color: var(--ink); border-color: var(--nav); }
