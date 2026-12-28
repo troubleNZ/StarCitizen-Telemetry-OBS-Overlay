@@ -1,8 +1,8 @@
 # StarCitizen-Telemetry-OBS-Overlay
 A typescript driven webpage service for loading as a browsersource in OBS Studio either on the gaming machine, OR on a streaming PC - delivering live game telemetry directly to twitch or youtube
 
-Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — ship and suit
-instruments, positions, vitals, power, quantum-travel state, hull condition — drawn as a band
+Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — i found that if you want the visor off, and use a streamdeck or xeneon edge for telemetry, you may still want something for the stream viewers
+I present to you an OBS overlay that provides ship and suit instruments, positions, vitals, power, quantum-travel state, hull condition — drawn as a band
 of glowing square panels in a 1920×1080 OBS browser source, for broadcasting to Twitch, Youtube, etc.
 
 A console page chooses which panels are on the wall, where they sit, and how big they are; 142 telemetry readings are catalogued, and the ones
@@ -12,7 +12,7 @@ This is a read only tool! - Nothing is ever sent back into the game — the game
 stays off — and while inspired by the elgato plugin, it needs no Stream Deck. It is not a CIG product and CIG does not authorize it.
 The default configuration is not hooked into live chat, but future iterations may include those features.
 
-Download it from [github.com/troubleNZ/StarCitizen-Telemetry-OBS_Overlay](https://github.com/troubleNZ/StarCitizen-Telemetry-OBS_Overlay);
+Download it from [https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases/](https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases/);
 the published release is **v1.0.0**. The console names the build you are running and tells you
 when a newer one is published — see [Versions and updates](#versions-and-updates).
 
