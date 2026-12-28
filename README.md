@@ -1,7 +1,8 @@
 # StarCitizen-Telemetry-OBS-Overlay
 A typescript driven webpage service for loading as a browsersource in OBS Studio either on the gaming machine, OR on a streaming PC - delivering live game telemetry directly to twitch or youtube
 
-Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — i found that if you want the visor off, and use a streamdeck or xeneon edge for telemetry, you may still want something for the stream viewers
+Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — i found that if you play in VR, or just want the visor off, and use a streamdeck or xeneon edge for telemetry, and you also broadcast, you need something else.
+
 I present to you an OBS overlay that provides ship and suit instruments, positions, vitals, power, quantum-travel state, hull condition — drawn as a band
 of glowing square panels in a 1920×1080 OBS browser source, for broadcasting to Twitch, Youtube, etc.
 
