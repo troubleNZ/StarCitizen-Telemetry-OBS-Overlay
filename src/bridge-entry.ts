@@ -11,8 +11,9 @@
 // everything it says is Windows-flavoured and everything it refuses is explained in the player's
 // words, not in gRPC's.
 //
-// The push is gated by the consent record next to this file (`data/consent.json`, 0600): until the
-// player has agreed that telemetry leaves the game PC, nothing is sent at all.
+// The push is gated by the consent record next to this file (`data/consent.json`): until the
+// player has agreed that telemetry leaves the game PC, nothing is sent at all. On POSIX the
+// record is kept at 0600; Windows uses the user data directory's inherited protection.
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -23,7 +24,7 @@ import { readSchema, type SchemaModel } from './schema.ts';
 import { loadTelemetrySchema, type TelemetrySchema } from './ingest.ts';
 import { createSnapshotReader } from './snapshot.ts';
 import { Bridge, type BridgeOptions } from './bridge.ts';
-import { readConsent, CONSENT_QUESTION, consentIsPrivate } from './consent.ts';
+import { readConsent, CONSENT_QUESTION, consentPrivacyWarning } from './consent.ts';
 import { type ConnectionDetail, type ConsentRecord } from './status.ts';
 
 const log = createLogger('bridge-entry');
@@ -33,7 +34,8 @@ function consentRecord(dataDir: string): ConsentRecord {
   const file = `${dataDir}/consent.json`;
   const record = readConsent(file);
   if (record.agreed) {
-    if (!consentIsPrivate(file)) log.warn(`The consent record ${file} is readable by others; it must be 0600`);
+    const warning = consentPrivacyWarning(file);
+    if (warning !== null) log.warn(warning);
     return record;
   }
   log.warn(`Not enabled — nothing is leaving the game PC. ${CONSENT_QUESTION}`);

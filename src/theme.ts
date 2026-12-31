@@ -43,6 +43,15 @@ export const THEME_SLOTS: ThemeSlot[] = [
 /** The slot names, in the same order, for the loops that take a name. */
 export const THEME_NAMES: string[] = THEME_SLOTS.map((slot) => slot.name);
 
+/**
+ * The palette names that are an accent — the colour a panel's own border and glow read, rather than
+ * a fill or a word. `src/wall.ts` mixes each into `<name>_edge`, which is why the stylesheet cannot
+ * hard-code a border alpha for these: the value comes from the accent's own colour, at the accent
+ * strength this build paints at, so the base `edge` and an accented border are two halves of one
+ * rule rather than one rule and seven literals that ignore it.
+ */
+export const THEME_ACCENTS: string[] = THEME_SLOTS.filter((slot) => slot.group === 'accent').map((slot) => slot.name);
+
 export interface ThemeColor {
   /** 0…255 */
   r: number;
@@ -235,4 +244,79 @@ export function themeIsDefault(theme: Theme): boolean {
     if (color.r !== stock.r || color.g !== stock.g || color.b !== stock.b || color.a !== stock.a) return false;
   }
   return true;
+}
+
+/* ----------------------------------------------------------------------------------------------
+ * The palette as one string, so a player's colours can be *kept*.
+ *
+ * A wall is pinned by name (`&layout=`); the colours had no such half, which made the look a thing
+ * you could set but not carry — a browser source that showed one stream's colours and the next
+ * stream's wall had to be re-tuned by eye. This is the same shape the layout pin is: the address
+ * carries the values, the app reads them, nothing is stored in the browser and nothing is remembered
+ * across a restart. The form is the shortest one that says the same facts the card does — a slot
+ * name, its channels, its alpha — because the card's own words (`#ff9a3c`) are for a person and
+ * this one is for a URL.
+ *
+ * Alpha stays inside the colour, as it does everywhere else in this file: a hex the player typed
+ * keeps the slot's alpha, and the alpha is what `rgba(…)` sets. A copied URL that flattened the
+ * alphas would replay a wall with no transparency in it.
+ * ---------------------------------------------------------------------------------------------- */
+
+/** `name:r-g-b-a`, the channels the card already prints and the fields already hold. */
+function colorChannels(color: ThemeColor): string {
+  return `${String(color.r)}-${String(color.g)}-${String(color.b)}-${Math.round(color.a * 100) / 100}`;
+}
+
+/** One slot this player moved. Absent slots are the app's, which is what an untouched app is. */
+export function themePin(theme: Theme): string {
+  const parts: string[] = [];
+  for (const name of THEME_NAMES) {
+    const color = theme[name];
+    const stock = DEFAULT_THEME[name];
+    if (color.r === stock.r && color.g === stock.g && color.b === stock.b && color.a === stock.a) continue;
+    parts.push(`${name}:${colorChannels(color)}`);
+  }
+  return parts.join(';');
+}
+
+/** The whole palette, in the same form, for a caller that wants every slot rather than the moves. */
+export function themeText(theme: Theme): string {
+  return THEME_NAMES.map((name) => `${name}:${colorChannels(theme[name])}`).join(';');
+}
+
+/**
+ * Reads a pin back. A slot this table does not name is not guessed at — it is refused, the same way
+ * `mergeTheme` refuses one — so a URL from a newer build cannot silently colour the wrong thing.
+ * Returns `null` when the text is not a palette at all, which is what a hub's fallback looks like.
+ */
+export function parseThemeText(text: string): Theme | null {
+  if (text === '') return null;
+  const theme: Theme = {};
+  for (const name of THEME_NAMES) theme[name] = { r: DEFAULT_THEME[name].r, g: DEFAULT_THEME[name].g, b: DEFAULT_THEME[name].b, a: DEFAULT_THEME[name].a };
+  let seen = 0;
+  for (const part of text.split(';')) {
+    if (part === '') continue;
+    const at = part.indexOf(':');
+    if (at === -1) return null;
+    const name = part.slice(0, at).trim();
+    if (!THEME_NAMES.includes(name)) return null;
+    const channels = part.slice(at + 1).trim();
+    if (!channels.startsWith('#')) return null;
+    /* The channels form is `#r-g-b-a`, which `parseColorText` does not read as a hex — the parts
+       are taken apart here, because a pin states the facts the card already prints rather than
+       re-encoding a colour through a third grammar. */
+    const bits = channels.slice(1).split('-');
+    if (bits.length !== 4) return null;
+    const numbers: number[] = [];
+    for (const bit of bits) {
+      const value = Number(bit);
+      if (!Number.isFinite(value)) return null;
+      numbers.push(value);
+    }
+    if (numbers[0] < 0 || numbers[0] > 255 || numbers[1] < 0 || numbers[1] > 255 || numbers[2] < 0 || numbers[2] > 255) return null;
+    if (numbers[3] < 0 || numbers[3] > 1) return null;
+    theme[name] = { r: Math.round(numbers[0]), g: Math.round(numbers[1]), b: Math.round(numbers[2]), a: numbers[3] };
+    seen += 1;
+  }
+  return seen === 0 ? null : theme;
 }

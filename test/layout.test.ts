@@ -3,7 +3,7 @@
 // The numbers here are the shipped ones, written out rather than recomputed by the test, so a
 // change to the grid maths shows up as a red test rather than as a wall that is quietly the wrong
 // size in OBS.
-import { coverage, coverageText, createGrid, defaultLayout, layoutErrors, layoutForPreset, layoutGrid, layoutJson, layoutProblem, paintedCells, parseLayout, presetSlots, slotBox, slotCells, slotOrigin, VIEWPORT_HEIGHT, VIEWPORT_WIDTH, type Anchor, type Coverage, type Grid, type Layout, type Slot } from '../src/layout.ts';
+import { COVERAGE_DEFAULT, COVERAGE_MAX, COVERAGE_MIN, coverage, coverageText, createGrid, defaultLayout, HOTAS_SCALE_DEFAULT, HOTAS_SCALE_MAX, HOTAS_SCALE_MIN, hotasSlotSide, isHotasScale, layoutErrors, layoutForPreset, layoutGrid, layoutJson, layoutProblem, paintedCells, parseLayout, presetSlots, resizeHotasSlots, slotBox, slotCells, slotOrigin, VIEWPORT_HEIGHT, VIEWPORT_WIDTH, type Anchor, type Coverage, type Grid, type Layout, type Slot } from '../src/layout.ts';
 import { createPanels, panelById, type PanelDef } from '../src/panels.ts';
 import { catalogue } from './support.ts';
 import assert from 'node:assert/strict';
@@ -233,4 +233,148 @@ test('a slot off the grid is rejected, so a bad layout.json cannot paint outside
   const errors = layoutErrors(bad, grid, byId);
   assert.ok(errors.length >= 1);
   assert.match(errors.join(' '), /hangs off/);
+});
+
+
+// ---------------------------------------------------------------------------
+// Coverage cap bounds: one server home, carried in the coverage payload
+// ---------------------------------------------------------------------------
+test('coverage carries the bounds and default it judged against, so the console hard-codes none', () => {
+  const cov = coverage(defaultLayout(panels, 70));
+  assert.strictEqual(COVERAGE_MIN, 10);
+  assert.strictEqual(COVERAGE_MAX, 50);
+  assert.strictEqual(COVERAGE_DEFAULT, 10);
+  assert.strictEqual(cov.minPercent, 10);
+  assert.strictEqual(cov.maxPercent, 50);
+  assert.strictEqual(cov.defaultPercent, 10);
+});
+
+// ---------------------------------------------------------------------------
+// HOTAS scale: layout document, footprint and atomic resizing
+// ---------------------------------------------------------------------------
+function sticksLayout(scale?: number, col = 0, row = 0, side = scale === undefined ? 2 : hotasSlotSide(scale)): Layout {
+  return {
+    cell: 70,
+    preset: 'custom',
+    slots: [{ col, row, span: [side, side], variants: { ship: 'sticks', foot: 'sticks' }, accent: undefined }],
+    ...(scale === undefined ? {} : { hotasScale: scale }),
+  };
+}
+
+test('hotasScale round-trips at 100..200 and is omitted at 100', () => {
+  assert.strictEqual(HOTAS_SCALE_MIN, 100);
+  assert.strictEqual(HOTAS_SCALE_MAX, 200);
+  assert.strictEqual(HOTAS_SCALE_DEFAULT, 100);
+  assert.ok(isHotasScale(100));
+  assert.ok(isHotasScale(125));
+  assert.ok(isHotasScale(200));
+  assert.ok(!isHotasScale(99));
+  assert.ok(!isHotasScale(101));
+  assert.ok(!isHotasScale(201));
+
+  const at100 = sticksLayout(undefined);
+  const json100 = layoutJson(at100);
+  assert.ok(!json100.includes('hotasScale'));
+  assert.strictEqual(parseLayout(json100).hotasScale, undefined);
+  assert.strictEqual(parseLayout(json100).slots[0].span.join('x'), '2x2');
+
+  const at120 = sticksLayout(120);
+  const serialized = layoutJson(at120);
+  assert.ok(serialized.includes('"hotasScale": 120'));
+  assert.strictEqual(parseLayout(serialized).hotasScale, 120);
+  assert.strictEqual(parseLayout(layoutJson(parseLayout(serialized))).hotasScale, 120);
+
+  assert.throws(() => parseLayout(JSON.stringify({ ...at100, hotasScale: 103 })), /hotasScale/);
+  assert.throws(() => parseLayout(JSON.stringify({ ...at100, hotasScale: 95 })), /hotasScale/);
+  assert.throws(() => parseLayout(JSON.stringify({ ...at100, hotasScale: 205 })), /hotasScale/);
+});
+
+test('a sticks slot reserves ceil(2 * scale / 100) cells: 2x2 to 150%, 3x3 above it', () => {
+  assert.strictEqual(hotasSlotSide(100), 2);
+  assert.strictEqual(hotasSlotSide(105), 3);
+  assert.strictEqual(hotasSlotSide(120), 3);
+  assert.strictEqual(hotasSlotSide(150), 3);
+  assert.strictEqual(hotasSlotSide(155), 4);
+  assert.strictEqual(hotasSlotSide(200), 4);
+});
+
+test('resizing the scale resizes every sticks slot atomically, anchored at its top-left', () => {
+  const start = sticksLayout(undefined, 20, 0);
+  const result = resizeHotasSlots(start, 120, panels);
+  assert.ok(result.ok);
+  if (!result.ok) return;
+  assert.strictEqual(result.layout.hotasScale, 120);
+  assert.strictEqual(result.layout.slots[0].col, 20);
+  assert.strictEqual(result.layout.slots[0].row, 0);
+  assert.strictEqual(result.layout.slots[0].span.join('x'), '3x3');
+  assert.strictEqual(layoutProblem(result.layout, panels), null);
+
+  const to200 = resizeHotasSlots(result.layout, 200, panels);
+  assert.ok(to200.ok);
+  if (!to200.ok) return;
+  assert.strictEqual(to200.layout.slots[0].span.join('x'), '4x4');
+  assert.strictEqual(to200.layout.hotasScale, 200);
+
+  const backTo100 = resizeHotasSlots(to200.layout, 100, panels);
+  assert.ok(backTo100.ok);
+  if (!backTo100.ok) return;
+  assert.strictEqual(backTo100.layout.slots[0].span.join('x'), '2x2');
+  assert.strictEqual(backTo100.layout.hotasScale, undefined);
+  assert.ok(!layoutJson(backTo100.layout).includes('hotasScale'));
+});
+
+test('an out-of-room scale change is refused without mutating the layout and names the blocker', () => {
+  // The sticks panel can grow right to the edge, but a neighbouring panel blocks the third column.
+  const blocked: Layout = {
+    cell: 70,
+    preset: 'custom',
+    slots: [
+      { col: 20, row: 2, span: [2, 2], variants: { ship: 'sticks', foot: 'sticks' }, accent: undefined },
+      { col: 22, row: 2, span: [1, 1], variants: { ship: 'speed', foot: 'speed' }, accent: undefined },
+    ],
+  };
+  const before = JSON.stringify(blocked);
+  const result = resizeHotasSlots(blocked, 150, panels);
+  assert.ok(!result.ok);
+  if (result.ok) return;
+  assert.match(result.error, /overlap speed at cell \(22,2\)/);
+  assert.strictEqual(JSON.stringify(blocked), before);
+
+  // A slot near the right edge cannot grow past the grid.
+  const edge = sticksLayout(undefined, 25, 0);
+  const edgeBefore = JSON.stringify(edge);
+  const edgeResult = resizeHotasSlots(edge, 155, panels);
+  assert.ok(!edgeResult.ok);
+  if (edgeResult.ok) return;
+  assert.match(edgeResult.error, /hangs off the 27x15 grid/);
+  assert.strictEqual(JSON.stringify(edge), edgeBefore);
+
+  // Two sticks slots: one free, one blocked; the whole change fails and neither moves.
+  const pair: Layout = {
+    cell: 70,
+    preset: 'custom',
+    slots: [
+      { col: 0, row: 0, span: [2, 2], variants: { ship: 'sticks', foot: 'sticks' }, accent: undefined },
+      { col: 4, row: 0, span: [2, 2], variants: { ship: 'sticks', foot: 'sticks' }, accent: undefined },
+      { col: 6, row: 0, span: [1, 1], variants: { ship: 'speed', foot: 'speed' }, accent: undefined },
+    ],
+  };
+  const pairBefore = JSON.stringify(pair);
+  const pairResult = resizeHotasSlots(pair, 150, panels);
+  assert.ok(!pairResult.ok);
+  if (pairResult.ok) return;
+  assert.match(pairResult.error, /overlap speed/);
+  assert.strictEqual(JSON.stringify(pair), pairBefore);
+
+  // A layout problem under a tight cap is refused too, naming the cap.
+  const capResult = resizeHotasSlots(sticksLayout(undefined, 0, 0), 150, panels, 0.02);
+  assert.ok(!capResult.ok);
+  if (capResult.ok) return;
+  assert.match(capResult.error, /over the 2 % cap/);
+});
+
+test('layout validation rejects a sticks slot whose span does not match the layout scale', () => {
+  const mismatched: Layout = { ...sticksLayout(undefined, 0, 0), hotasScale: 150 };
+  const errors = layoutErrors(mismatched, layoutGrid(mismatched), panelById(panels));
+  assert.ok(errors.some((line) => line.includes('must span 3x3 at 150%')));
 });

@@ -140,8 +140,8 @@ body {
   display: flex;
   flex-direction: column;
   background: var(--fill);
-  border: 1px solid var(--edge);
-  border-radius: 2px;
+  border: var(--edge-size, 1px) solid var(--edge);
+  border-radius: var(--corner-radius, 2px);
   /* A percentage here would resolve against the 1920 px wall, not the panel: 4 % was 76.8 px of
      padding inside a 70 px cell, and a border-box cannot be smaller than its own padding, so every
      panel grew to 156 px and painted over its neighbours. The page sets the pad per panel. */
@@ -149,13 +149,21 @@ body {
   overflow: hidden;
 }
 
-.panel[data-accent="nav"] { border-color: rgba(var(--nav-rgb), 0.3); }
-.panel[data-accent="warn"] { border-color: rgba(var(--warn-rgb), 0.32); }
-.panel[data-accent="danger"] { border-color: rgba(var(--danger-rgb), 0.38); }
-.panel[data-accent="quantum"] { border-color: rgba(var(--quantum-rgb), 0.34); }
-.panel[data-accent="life"] { border-color: rgba(var(--life-rgb), 0.32); }
-.panel[data-accent="foot"] { border-color: rgba(var(--foot-rgb), 0.32); }
-.panel[data-accent="dim"] { border-color: rgba(var(--dim-rgb), 0.24); }
+/*
+ * An accent panel's border is not a second colour and it is not a remembered alpha. It is that
+ * accent's own colour, which `src/wall.ts` mixes to the accent strength this build paints at and
+ * hands back as `<accent>_edge` beside the palette — so one slider moves every accent together
+ * while each keeps its own colour, and the base `edge` above is the other half of the same rule:
+ * it paints exactly what the player set it to. The literals these rules replace (alphas .24….38)
+ * are why an accented panel used to ignore the `edge` swatch entirely.
+ */
+.panel[data-accent="nav"] { border-color: var(--nav-edge); }
+.panel[data-accent="warn"] { border-color: var(--warn-edge); }
+.panel[data-accent="danger"] { border-color: var(--danger-edge); }
+.panel[data-accent="quantum"] { border-color: var(--quantum-edge); }
+.panel[data-accent="life"] { border-color: var(--life-edge); }
+.panel[data-accent="foot"] { border-color: var(--foot-edge); }
+.panel[data-accent="dim"] { border-color: var(--dim-edge); }
 
 .panel .panel-label {
   /* The name and its unit share this line, so it is a row rather than a block: `ALT  m` reads as

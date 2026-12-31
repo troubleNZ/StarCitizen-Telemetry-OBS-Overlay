@@ -24,7 +24,7 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createLogger, registerSecret } from './logger.ts';
-import { readConfig, type AppConfig } from './config.ts';
+import { readConfig } from './config.ts';
 import { readCatalogue, type Catalogue } from './catalogue.ts';
 import { readSchema, type SchemaModel } from './schema.ts';
 import { loadTelemetrySchema, validateCataloguePaths, type TelemetrySchema } from './ingest.ts';
@@ -32,19 +32,27 @@ import { createSnapshotReader, type Snapshot, type GameEvent } from './snapshot.
 import { createPanels, panelById, type PanelDef } from './panels.ts';
 import { coverage, coverageText, layoutJson, parseLayout, layoutForPreset, layoutErrors, layoutProblem, createGrid, type Layout } from './layout.ts';
 import { composeWall, type Wall, type WallOptions } from './wall.ts';
-import { defaultTheme, mergeTheme, themeIsDefault, type Theme } from './theme.ts';
+import { defaultTheme, mergeTheme, parseThemeText, themeIsDefault, type Theme } from './theme.ts';
+/* The look's three numbers are run-time state like the colours, and the ws-hub resolves a pinned
+   one through the same parser the Look card's words go through. */
+import { defaultLook, lookBounds, lookEditFrom, lookIsDefault, mergeLookEdit, mergeLookText, parseLookText, type Look } from './look.ts';
 import { WsHub, type WsHubOptions } from './ws-hub.ts';
 import { createApp } from './server.ts';
 import { Bridge, type BridgeOptions } from './bridge.ts';
 import { MockTelemetry, mockFixtures, type MockOptions } from './mock.ts';
-import { DbWriter, dbColumns, type DbOptions, type DbDrift } from './db.ts';
-import { readConsent, writeConsent, CONSENT_QUESTION, consentIsPrivate } from './consent.ts';
+import { DbWriter, dbOptions, type DbDrift } from './db.ts';
+import { readConsent, writeConsent, CONSENT_QUESTION, consentFileNote, consentPrivacyWarning } from './consent.ts';
 import { readHulls, modelsDirFor, cacheAgeMs, hullSources, classKey } from './models.ts';
 import { createGameLog } from './game-log.ts';
+import { LogArchive } from './log-archive.ts';
 import { type ConnectionDetail, type ConsentDetail, type ConsentRecord, type StatusPayload, type DbDetail, type ModelDetail, type MockDetail } from './status.ts';
 /* The version check reads `package.json` and `version.txt` beside this file once — those two ship
    with the build, so the answer cannot change during a session. */
 import { readUpdate, type UpdateDetail } from './version.ts';
+/* A browser is opened once, after the server answers, and only for pages that have a token: the
+   answer is a fact the console prints as well as the log, because a player may run with
+   `LOG_LEVEL=error` and still needs to know whether the pages opened. */
+import { askedFor, launchBrowser, modeWords, notLaunched, type LaunchAnswer, type LaunchMode } from './browser.ts';
 
 const log = createLogger('main');
 
@@ -52,7 +60,9 @@ const log = createLogger('main');
 const ROOT = 'sc.game.telemetry.v1.TelemetryStreamResponse';
 
 /** The wall is painted for the console's key sizes: `compact` rules and `short` word forms apply. */
-// The rendering knobs the wall is composed with. `glow` is filled in from `.env` at each call.
+// The rendering knobs the wall is composed with. `glow` is filled in from `.env` at each call, and
+// the colours and the look are the run-time state below — this constant carries neither, so a
+// caller that never passes them still paints the stock palette and the stock look.
 const WALL_OPTIONS: WallOptions = { compact: true, long: false, root: ROOT, hulls: {}, glow: 1 };
 
 /** How often the wall and the status are recomputed and pushed. Matches the bridge's 4 Hz cap. */
@@ -131,6 +141,11 @@ function main(): void {
   // is no `.env` key for a colour — the stock palette is `src/theme.ts`, the same numbers the
   // shipped stylesheet carries, so an app that was never given one still paints a wall.
   let theme: Theme = defaultTheme();
+  // The look's three numbers are the same kind of state, for the same reason: the player sets
+  // them from the Look card, and every composition reads this one variable. There is no `.env`
+  // key for them either — `src/look.ts` holds the stock look and the bounds, and a page that
+  // pinned none of them still paints.
+  let look: Look = defaultLook();
   for (const problem of layoutErrors(layout, createGrid(layout.cell), byId)) log.warn(`Layout: ${problem}`);
 
   let hulls = readHulls(hullDir, log);
@@ -143,6 +158,11 @@ function main(): void {
   // everywhere else the console's field takes one, so this is born without a folder and gets
   // one later through the seam below. Its info is what the status card and the wall's damage
   // marks read — the marks only ever come from lines that actually reported damage.
+  /* The persistent game-log archive: parsed mission records and structured damage marks under
+     `data/`, survived across restarts and independent of the DB switch. It owns the private
+     JSONL file and cursor; the tailer only feeds it parsed records and reads back its cursor. */
+  const logArchive = new LogArchive({ dataDir, logger: log.child('log-archive') });
+  if (logArchive.warning !== '') log.warn(`Game-log history: ${logArchive.warning}`);
   const gameLog = createGameLog({
     at: config.gameLogSource,
     root: config.gameLogRoot === '' ? null : config.gameLogRoot,
@@ -150,6 +170,7 @@ function main(): void {
        is only knowable to the machine the game runs on, and that is where the app is opened. */
     appHost: config.host,
     logger: log.child('game-log'),
+    archive: logArchive,
   });
 
   /* The mock's runtime switch. `.env` seeds it — the shipped default is off, the game is the source
@@ -161,6 +182,23 @@ function main(): void {
      The Settings card's toggle moves this for the session; it starts off so an existing wall keeps
      every panel until the player asks for the quieter on-foot wall. */
   let hideShipOnFoot = false;
+  /* Whether this app opened its own pages in the player's browser, and what happened. The answer is
+     state rather than a boot constant because the only moment there is an address to open is after
+     `server.listen`, while the console's card reads the status from then onward — and a player who
+     left the page tokens out of `.env` gets a refusal naming the file to change, never a browser.
+     The initial value says nothing was tried yet, so the card cannot claim a launch that has not
+     happened. */
+  let launchAnswer: LaunchAnswer = notLaunched(
+    'the app has not asked a browser yet, because the server is not listening.',
+  );
+  /* Which pages the app asks a browser for at launch. The boot default is OPEN_PAGES in `.env`; the
+   * Settings card moves it at run time through `setLaunchMode`, the same shape as the mock and the
+   * on-foot switches — a player who has already started the app is choosing what the NEXT launch
+   * does, since a browser has already been asked for this one. A page is opened by the address that
+   * carries its own token from `.env`, which is the address a browser can reach on its own; the
+   * page's token is registered as a secret before anything prints it, so it stays out of the log and
+   * out of a commit, and the card prints it blurred. */
+  let launchMode: LaunchMode = config.launchPages;
 
   /** Every wall composition reads the same run-time switches — theme, mock source and on-foot
    * hiding — so a recomposition after a control-page press cannot keep a stale copy of one. */
@@ -169,6 +207,10 @@ function main(): void {
     hulls,
     glow: config.glow,
     theme,
+    // The look's three numbers travel with the colours through the same channel, so every
+    // composition — boot, a press, a frame — paints the current look and its derived accent
+    // edges rather than the stock one.
+    look,
     log: gameLog.info,
     mock: mockEnabled,
     hideShipOnFoot,
@@ -200,14 +242,15 @@ function main(): void {
   };
 
   if (config.dbEnabled) {
-    db = new DbWriter(dbColumns(catalogue), dbOptions(config), log.child('db'), model);
+    db = new DbWriter(catalogue, dbOptions(config), log.child('db'), model);
   }
 
   let consent: ConsentRecord = readConsent(consentFile);
   if (config.bridgeMode === 'split' && !consent.agreed) {
-    log.warn(`Split mode is not enabled: ${CONSENT_QUESTION} Record the choice in ${consentFile} at 0600.`);
+    log.warn(`Split mode is not enabled: ${CONSENT_QUESTION} Record the choice in ${consentFileNote(consentFile)}.`);
   }
-  if (!consentIsPrivate(consentFile)) log.warn(`The consent record ${consentFile} is readable by others; it must be 0600`);
+  const consentWarning = consentPrivacyWarning(consentFile);
+  if (consentWarning !== null) log.warn(consentWarning);
 
   let bridge: Bridge | null = null;
   let mock: MockTelemetry | null = null;
@@ -248,6 +291,18 @@ function main(): void {
     return null;
   };
 
+  /** Which pages the app asks a browser for at the NEXT launch, moved by the Settings card. This
+   * changes no wall and reopens nothing: a browser has already been asked for this session, so the
+   * switch is a choice about the next start, and the card says so. `null` when it worked; a mode
+   * this build does not offer answers the reason, in the same shape as every other control route's
+   * refusal. */
+  const setLaunchMode = (mode: LaunchMode): string | null => {
+    if (mode === launchMode) return null;
+    launchMode = mode;
+    log.info(`Open pages: the app will ask this machine's browser for ${modeWords(mode)} at the next launch.`);
+    return null;
+  };
+
   /** The palette the wall paints with, moved by the control page (ask: select the colours from
    * a card). The document is the player's own words — a hex code or an rgb value per named slot —
    * and this is the only place that parses them, so the card's pre-filled values and the wall's
@@ -264,6 +319,25 @@ function main(): void {
     log.info(themeIsDefault(theme)
       ? 'Theme: the stock colours again — the wall paints the shipped palette.'
       : 'Theme: the wall paints colours the player set; `PUT /api/theme` with {"reset": true} returns the stock ones.');
+    return null;
+  };
+
+  /** The look's three numbers, moved by the Look card. The document is the player's own words —
+   * `corner-radius=4; edge-size=2; accent-strength=140` — and this is the only place that parses
+   * them, so the card's native sliders and the wall's edges read the same numbers. Nothing is
+   * half-applied: one out-of-range value changes nothing and answers the reason. The bounds live
+   * with the code, never in the page. The wall is recomposed here rather than waiting for the
+   * next frame, because the look is something the player is looking at while they set it. */
+  const setLookValues = (document: unknown): string | null => {
+    const read = typeof document === 'string' ? parseLookText(document) : lookEditFrom(document);
+    if (read.problem !== null) return read.problem;
+    const merged = mergeLookEdit(look, read.edit);
+    if (lookIsDefault(merged) && lookIsDefault(look)) return null;
+    look = merged;
+    wall = composeWall(layout, panels, catalogue, model, snapshot, currentWallOptions());
+    log.info(lookIsDefault(look)
+      ? 'Look: the stock look again — square-tight edges and stock glow.'
+      : 'Look: the wall paints a look the player set; `PUT /api/look` with {"reset": true} returns the stock one.');
     return null;
   };
 
@@ -335,13 +409,23 @@ function main(): void {
       mock: mockDetail(),
       onFoot: { hideShip: hideShipOnFoot },
       update: updateInfo,
+      // The launch the app made (or refused) at boot, and the choice that decided it: the card reads
+      // the same answer the boot log printed, so a player cannot see a browser open and be told it
+      // did not, and cannot see one option above another page's result.
+      launch: {mode: launchMode, answer: launchAnswer},
       db: db !== null ? db.detail : {
         enabled: false,
+        driver: config.dbDriver,
         ok: false,
         missing: [],
         migrate: null,
         rowsWritten: 0,
-        note: 'database off',
+        schemaVersion: null,
+        logRowsWritten: 0,
+        logError: null,
+        note: config.dbDriver === 'sqlite'
+          ? 'database off — DB_ENABLED=false (SQLite is the fresh default driver)'
+          : 'database off — DB_ENABLED=false (legacy MariaDB configuration)',
       } as DbDetail,
       models: (() => {
         const drawing = wall.panels.find((panel) => panel.ship !== undefined);
@@ -359,6 +443,7 @@ function main(): void {
         } as ModelDetail;
       })(),
       userCfg: [...USER_CFG],
+      look: lookBounds(),
     };
   };
 
@@ -378,6 +463,22 @@ function main(): void {
       } catch (error) {
         return { ok: false as const, error: messageOf(error) };
       }
+    },
+    // The page's own current layout, so a client that pinned only colours or a look can be
+    // composed against what this app is painting now rather than a default wall.
+    currentLayout: () => layout,
+    // A pinned palette or look resolves through the same parsers the cards' words go through —
+    // the hub has already refused anything unreadable, so here they only land the player's slots
+    // onto this app's current state.
+    resolveTheme: (text: string) => {
+      const merged = mergeTheme(theme, parseThemeText(text));
+      if (merged.problem !== null) return { ok: false as const, error: merged.problem };
+      return { ok: true as const, theme: merged.theme };
+    },
+    resolveLook: (text: string) => {
+      const merged = mergeLookText(look, text);
+      if (merged.problem !== null) return { ok: false as const, error: merged.problem };
+      return { ok: true as const, look: merged.look };
     },
     logger: log.child('ws'),
   } as WsHubOptions);
@@ -435,14 +536,23 @@ function main(): void {
     setMockEnabled: setMockEnabled,
     // The on-foot display switch: hide ship-only panels while the player is on foot.
     setHideShipOnFoot: setHideShipOnFoot,
+    // Which pages this app opens in a browser at the NEXT launch (`OPEN_PAGES`, moved by the
+    // Settings card). Nothing is reopened here — a browser was already asked for this session.
+    setLaunchPages: setLaunchMode,
     // The wall's colours (ask: the stylesheet, selectable from the control page). The getter is
     // what the card reads so its boxes and pre-filled values are the wall's own; the writer is
     // where the player's swatch clicks and typed colours land.
     getTheme: () => theme,
     setTheme: setThemeColors,
+    // The wall's look — corner radius, border thickness, and how loud the accents glow — is the
+    // same kind of run-time state as the colours: the getter answers the card's current values,
+    // the writer lands the player's, and both compose the wall again.
+    getLook: () => look,
+    setLook: setLookValues,
     getStatus: buildStatus,
     receiveSnapshot: publish,
     getEvents: () => events.slice(-EVENT_KEEP).reverse(),
+    getLogHistory: (session?: string) => logArchive.history(session),
     // §7-1 save-as: named walls under `data/layouts/`, gitignored and `0600` like every other
     // file here. The name is checked in `layoutNameOf`, the only place a name becomes a path.
     saveLayoutNamed: (name: string, next: Layout) => saveLayoutNamed(layoutDir, name, next),
@@ -473,15 +583,56 @@ function main(): void {
     // or ?token=<OVERLAY_TOKEN>; the control page also shows ready-to-copy OBS URLs.
     log.info(`Console:  ${base}/control  (append ?token=<CONTROL_TOKEN>)`);
     log.info(`Overlay:  ${base}/overlay  (append ?token=<OVERLAY_TOKEN>)`);
+    /* Then ask this machine's browser, so a player who has just started the app is looking at the
+       wall rather than at a terminal. The addresses carry no token — the pages answer a token-less
+       request with the address that does — so nothing the player typed into `.env` reaches a
+       process list. A page with no token in `.env` is not opened at all: the app would be asking a
+       browser for an address that page cannot answer, so the refusal names the file to fix first,
+       in the same words the console card prints. */
+    /* Then ask this machine's browser, so a player who has just started the app is looking at the
+       wall rather than at a terminal. Which pages are asked for is the player's choice (`OPEN_PAGES`,
+       moved at run time by the Settings card), and the address a browser is given is the one that
+       carries that page's own token from `.env` — the only address a browser can reach on its own,
+       and the same one the console's card hands over. A page with no token in `.env` has no address
+       and is never asked for: the app would be asking a browser for an address that page cannot
+       answer, so the refusal names the key to add first, in the same words the card prints. */
+    const wanted = askedFor(launchMode, base, {control: config.controlToken, overlay: config.overlayToken});
+    if (wanted.targets.length === 0 && launchMode !== 'none') {
+      /* A mode that names pages but has no token to put in them: the app would be asking a browser
+         for an address that page cannot answer, so nothing is asked and the refusal names the keys
+         to add — the same sentence the card prints. */
+      launchAnswer = notLaunched(
+        `no page token is in .env (${wanted.missing.join(' and ')} are empty). Add them to .env first to proceed — only then does a page have an address to answer with.`
+      );
+      log.warn(`Not opening a browser: ${launchAnswer.note}`);
+    } else if (wanted.targets.length === 0) {
+      /* The player's choice asked for nothing, so there is nothing to refuse about. */
+      launchAnswer = notLaunched(
+        'the launch opens no page, so the app never asked. The console lists both addresses, and the player opens whichever one they want.'
+      );
+      log.info(`Not opening a browser: ${launchAnswer.note}`);
+    } else {
+      if (wanted.missing.length > 0) {
+        log.warn(`Not opening ${wanted.missing.join(' and ')}: no token is set for it in .env. The console lists that address, and the player opens it by hand.`);
+      }
+      launchAnswer = await launchBrowser(wanted.targets, {opener: config.browserOpener});
+      if (launchAnswer.started) log.info(`Opened the pages in this machine's browser: ${launchAnswer.note}`);
+      else log.warn(`No browser opened: ${launchAnswer.note}`);
+    }
     if (db !== null) {
       try {
         const drift: DbDrift = await db.open();
         if (!drift.ok) {
-          log.warn(`DB drift: ${drift.note} Writes are disabled; the overlay still works. See deploy/db-init.sql or a numbered deploy/db-migrate-<n>.sql.`);
+          log.warn(`DB drift: ${drift.note} Writes are disabled; the overlay still works. ${db.detail.migrate ?? 'Run `npm run db-init` or apply the numbered migration.'}`);
+        } else {
+          /* The archive is the source of truth; project what it already holds, then follow new
+             records. A projection failure is recorded on the DB card and never blocks the log. */
+          await db.backfillArchive(logArchive);
+          logArchive.subscribe((change) => db?.projectArchiveChange(change));
         }
         await db.openSession(startedAt);
       } catch (error) {
-        log.warn(`MariaDB could not be opened: ${messageOf(error)} Writes are disabled; the overlay still works.`);
+        log.warn(`Database (${config.dbDriver}) could not be opened: ${messageOf(error)} Writes are disabled; the overlay still works.`);
       }
     }
 
@@ -504,7 +655,7 @@ function main(): void {
 
     flushTimer = setInterval(() => {
       try {
-        db?.flush().catch((error) => log.warn(`MariaDB write failed: ${messageOf(error)}`));
+        db?.flush().catch((error) => log.warn(`Database write failed: ${messageOf(error)}`));
       } catch (error) {
         log.error('Flush loop error:', error);
       }
@@ -534,7 +685,7 @@ function main(): void {
         await db.flush();
         await db.closeSession(Date.now());
       } catch (error) {
-        log.warn(`MariaDB could not close the session: ${messageOf(error)}`);
+        log.warn(`Database could not close the session: ${messageOf(error)}`);
       }
       await db.close();
     };
@@ -626,18 +777,6 @@ function loadLayoutNamed(dir: string, name: string): Layout {
     }
     throw new Error(`the saved wall ${base} could not be read: ${messageOf(error)}`);
   }
-}
-
-function dbOptions(config: AppConfig): DbOptions {
-  return {
-    host: config.dbHost,
-    port: config.dbPort,
-    name: config.dbName,
-    user: config.dbUser,
-    password: config.dbPassword,
-    sampleMs: config.dbSampleMs,
-    pruneDays: config.dbPruneDays,
-  };
 }
 
 function messageOf(error: unknown): string {

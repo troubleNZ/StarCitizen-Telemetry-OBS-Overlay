@@ -8,6 +8,9 @@
 
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import type { LaunchMode } from './browser.ts';
+import type { DbDialect } from './db-schema.ts';
+import { COVERAGE_DEFAULT, COVERAGE_MAX, COVERAGE_MIN } from './layout.ts';
 
 export interface AppConfig {
   host: string;
@@ -31,6 +34,10 @@ export interface AppConfig {
   modelBudget: number;
   modelCreaseDeg: number;
   dbEnabled: boolean;
+  /** SQLite is the fresh default; an existing MariaDB `.env` keeps MariaDB. */
+  dbDriver: DbDialect;
+  /** The SQLite file under the app's data directory (created by `npm run db-init`). */
+  dbSqlitePath: string;
   dbHost: string;
   dbPort: number;
   dbName: string;
@@ -55,6 +62,22 @@ export interface AppConfig {
    * field or here.
    */
   gameLogRoot: string;
+  /**
+   * Which pages the app opens in this machine's browser once the server is listening — `both`,
+   * `control`, `overlay` or `none`. A player who has just started the app wants to look at the
+   * wall rather than type an address, so the default opens both. It is a boot value only for what
+   * the *next* launch does: the Settings card moves the same switch at run time, because a player
+   * who has already started the app is choosing what happens when they start it again. A page is
+   * opened by the address that carries its own token, so a page with no token in `.env` has no
+   * address and is never opened; the console still lists both.
+   */
+  launchPages: LaunchMode;
+  /**
+   * The program to run with an address as its single argument, for a player whose browser is not
+   * the machine's default. Empty means the machine's own launcher (`src/browser.ts` picks it), and
+   * a path here is used exactly as typed on every machine.
+   */
+  browserOpener: string;
 }
 
 function fail(message: string): never {
@@ -95,12 +118,60 @@ function readLogSource(name: string): 'here' | 'bridge' {
   fail(`${name} must be here or bridge, the game log is read on one machine or the other`);
 }
 
+/**
+ * Which pages the app opens at launch. `control` and `console` and `overlay` and `wall` are the
+ * same pair of pages in the two vocabularies a player meets — the card says the wall, `.env` names
+ * the page — so both spellings are accepted rather than guessed at later. An empty value is the
+ * default. A player who only ever had the old `OPEN_BROWSER` switch keeps its meaning: an older
+ * `OPEN_BROWSER=false` with no `OPEN_PAGES` line is `none`, so the launch they already had is not
+ * switched on around them by this file's absence.
+ */
+function readLaunchPages(): LaunchMode {
+  const raw = readString('OPEN_PAGES').toLowerCase();
+  if (raw === 'none' || raw === 'off' || raw === 'nothing') return 'none';
+  if (raw === 'control' || raw === 'console') return 'control';
+  if (raw === 'overlay' || raw === 'wall') return 'overlay';
+  if (raw === 'both' || raw === 'on') return 'both';
+  if (raw !== '') fail('OPEN_PAGES must be both, control, overlay or none — which pages the app opens at launch');
+  if (!readBool('OPEN_BROWSER', true)) return 'none';
+  return 'both';
+}
+
+
+/**
+ * Which database the writer talks to. An explicit `DB_DRIVER` wins; with it unset, an existing
+ * MariaDB `.env` (any of the legacy connection keys present) keeps MariaDB, while a fresh
+ * configuration picks SQLite — no service, account or password needed.
+ */
+function readDbDriver(): DbDialect {
+  const raw = readString('DB_DRIVER').toLowerCase();
+  if (raw === 'sqlite') return 'sqlite';
+  if (raw === 'mariadb' || raw === 'mysql') return 'mariadb';
+  if (raw !== '') fail('DB_DRIVER must be sqlite or mariadb');
+  const legacyKeys = ['DB_HOST', 'DB_PORT', 'DB_NAME', 'DB_USER', 'DB_PASSWORD'];
+  for (const key of legacyKeys) {
+    if (readString(key) !== '') return 'mariadb';
+  }
+  return 'sqlite';
+}
+
 function readFloat(name: string, fallback: number, min: number, max: number): number {
   const raw = readString(name);
   if (!raw) return fallback;
   const value = Number(raw);
   if (!Number.isFinite(value) || value < min || value > max) {
     fail(`${name} must be between ${min} and ${max}`);
+  }
+  return value;
+}
+
+/** COVERAGE_CAP is a whole percent of the frame, 10..50, default 10; out of range refuses boot. */
+function readCoverageCap(): number {
+  const raw = readString('COVERAGE_CAP');
+  if (!raw) return COVERAGE_DEFAULT;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < COVERAGE_MIN || value > COVERAGE_MAX) {
+    fail(`COVERAGE_CAP must be a whole percentage between ${COVERAGE_MIN} and ${COVERAGE_MAX}`);
   }
   return value;
 }
@@ -151,10 +222,13 @@ export function readConfig(): AppConfig {
   }
   const layout = readString('LAYOUT', 'l-top-right').toLowerCase();
   const cell = readInt('CELL', 70, 50, 120);
+  const dataDir = fileURLToPath(new URL('../data', import.meta.url));
   const dbEnabled = readBool('DB_ENABLED', false);
+  const dbDriver = readDbDriver();
   const dbUser = readString('DB_USER');
   const dbPassword = readSecret('DB_PASSWORD', 1, true);
-  if (dbEnabled && !dbUser) fail('DB_USER must be set when DB_ENABLED is true');
+  // SQLite needs no account or password; MariaDB keeps its dedicated DB_USER rule.
+  if (dbEnabled && dbDriver === 'mariadb' && !dbUser) fail('DB_USER must be set when DB_ENABLED is true and DB_DRIVER is mariadb');
 
   return {
     host,
@@ -172,12 +246,14 @@ export function readConfig(): AppConfig {
     cell,
     layout,
     glow: readFloat('GLOW', 1, 0, 1.5),
-    coverageCap: readFloat('COVERAGE_CAP', 10, 1, 100),
+    coverageCap: readCoverageCap(),
     maxSlots: readInt('MAX_SLOTS', 0, 0, 1000),
     shipPanel: readBool('SHIP_PANEL', true),
     modelBudget: readInt('MODEL_BUDGET', 720, 60, 4000),
     modelCreaseDeg: readInt('MODEL_CREASE_DEG', 38, 5, 90),
     dbEnabled,
+    dbDriver,
+    dbSqlitePath: path.join(dataDir, 'telemetry.db'),
     dbHost: readString('DB_HOST', '127.0.0.1'),
     dbPort: readInt('DB_PORT', 3306, 1, 65_535),
     dbName: readString('DB_NAME', 'sc_telemetry'),
@@ -188,8 +264,10 @@ export function readConfig(): AppConfig {
     mockTelemetry: readBool('MOCK_TELEMETRY', false),
     twitchClientId: readString('TWITCH_CLIENT_ID'),
     twitchClientSecret: readSecret('TWITCH_CLIENT_SECRET', 1, true),
-    dataDir: fileURLToPath(new URL('../data', import.meta.url)),
+    dataDir,
     gameLogSource: readLogSource('GAME_LOG_SOURCE'),
     gameLogRoot: readString('GAME_LOG_ROOT'),
+    launchPages: readLaunchPages(),
+    browserOpener: readString('BROWSER_OPENER'),
   };
 }

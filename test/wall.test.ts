@@ -295,3 +295,36 @@ test('the ship panel names the attitude it is drawn at, and roll is not among th
   // Roll is not a thing the SDK sends, so the panel has no field for it to lie about.
   assert.deepStrictEqual(Object.keys(detail).includes('roll'), false);
 });
+
+
+// ---------------------------------------------------------------------------
+// The sticks widget's display rectangle at 100/120/150/200 %
+// ---------------------------------------------------------------------------
+test('the wall reserves the slot the scale needs but draws sticks at 2 * cell * scale, centred', () => {
+  const cases = [
+    { scale: 100, side: 2, display: 140 },
+    { scale: 120, side: 3, display: 168 },
+    { scale: 150, side: 3, display: 210 },
+    { scale: 200, side: 4, display: 280 },
+  ];
+  for (const item of cases) {
+    const layout: Layout = {
+      cell: 70,
+      preset: 'custom',
+      ...(item.scale === 100 ? {} : { hotasScale: item.scale }),
+      slots: [{ col: 10, row: 0, span: [item.side, item.side], variants: { ship: 'sticks', foot: 'sticks' }, accent: undefined }],
+    };
+    const composed = composeWall(layout, panels, catalogue, model, ship, options);
+    const sticks = paint(composed, 'sticks');
+    assert.strictEqual(sticks.width, item.side * 70);
+    assert.strictEqual(sticks.height, item.side * 70);
+    assert.ok(sticks.display !== undefined, `no display rect at ${item.scale}%`);
+    assert.strictEqual(sticks.display.width, item.display);
+    assert.strictEqual(sticks.display.height, item.display);
+    assert.strictEqual(sticks.display.x, sticks.x + (sticks.width - sticks.display.width) / 2);
+    assert.strictEqual(sticks.display.y, sticks.y + (sticks.height - sticks.display.height) / 2);
+  }
+  // A panel that is not the sticks widget carries no display rectangle.
+  const normal = composeWall(defaultLayout(panels, 70), panels, catalogue, model, ship, options);
+  assert.strictEqual(paint(normal, 'speed').display, undefined);
+});

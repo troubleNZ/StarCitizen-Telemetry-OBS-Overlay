@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Trouble's Telemetry Overlay Control Panel</title>
   <link rel="stylesheet" href="/control/console.css">
+  <link rel="stylesheet" href="/control/dashboard.css">
   <!-- The same role table the wall and the reader page read, so the button names typed here are
        parsed exactly as the wall lights them. It only sets a window value; the page's cards are
        built later. -->
@@ -47,6 +48,7 @@
         <button type="button" class="console-tab" data-tab="overlay" data-active="1">Overlay</button>
         <button type="button" class="console-tab" data-tab="settings">Settings</button>
         <button type="button" class="console-tab" data-tab="data">Connections &amp; logs</button>
+        <button type="button" class="console-tab" data-tab="dashboard">Dashboard</button>
       </div>
       <!-- The console reads the server once at launch and on this press, never on a timer. -->
       <button type="button" id="refresh" class="console-refresh">refresh</button>
@@ -59,6 +61,7 @@
     </div>
     <div id="cards-settings" class="console-grid" hidden></div>
     <div id="cards-data" class="console-grid" hidden></div>
+    <div id="cards-dashboard" class="console-grid" hidden></div>
     <div id="actions" class="console-actions"></div>
   </div>
 

@@ -6,12 +6,15 @@ import type { DbWriter } from './db.ts';
 import type { Catalogue } from './catalogue.ts';
 import type { Anchor, Layout } from './layout.ts';
 import { panelLabel, type PanelDef } from './panels.ts';
-import { DEFAULT_THEME, colorText, themeIsDefault, THEME_SLOTS, type Theme, type ThemeColor } from './theme.ts';
+import { DEFAULT_THEME, colorText, themeIsDefault, themePin, THEME_SLOTS, type Theme, type ThemeColor } from './theme.ts';
+import { defaultLook, lookBounds, lookErrors, lookIsDefault, lookPin, type Look, type LookBounds } from './look.ts';
+import { LAUNCH_MODES, modeWords, type LaunchMode } from './browser.ts';
 import type { GameEvent, RawValue, Snapshot } from './snapshot.ts';
 import type { StatusPayload } from './status.ts';
 import { safeTokenEqual } from './ws-hub.ts';
 import type { Logger } from './logger.ts';
-import { coverage as measureCoverage, DEFAULT_CELL, gridForLayoutJson, layoutGrid, layoutJson, layoutForPreset, layoutProblem, parseLayout } from './layout.ts';
+import type { LogHistoryPayload } from './log-archive.ts';
+import { COVERAGE_MAX, COVERAGE_MIN, coverage as measureCoverage, DEFAULT_CELL, gridForLayoutJson, HOTAS_SCALE_MAX, HOTAS_SCALE_MIN, HOTAS_SCALE_STEP, hotasSlotSide, layoutGrid, layoutJson, layoutForPreset, layoutProblem, parseLayout, resizeHotasSlots } from './layout.ts';
 
 /** The tag the vendored schemas were taken at, so `/healthz` can name the catalogue it speaks. */
 export const SDK_VERSION = 'sc-5.0.4';
@@ -42,6 +45,8 @@ export interface AppDeps {
   receiveSnapshot: (snapshot: Snapshot) => void;
   /** Recent telemetry events, newest first, for the console's event card. */
   getEvents: () => unknown[];
+  /** Bounded persisted game-log history, read on demand by the Dashboard's session selector. */
+  getLogHistory?: (session?: string) => LogHistoryPayload;
   /** Named walls under `data/layouts/`: the console saves the look it has and pulls one back.
        The name is the player's typing and it becomes a path, so the code that opens the file is
        the code that checks the name — these three are the only place a name is ever used. */
@@ -71,6 +76,14 @@ export interface AppDeps {
    * when it moved, or the player's reason; optional like the mock seam. */
   setHideShipOnFoot?: (on: boolean) => string | null;
   /**
+   * Which pages this app asks its browser for at the NEXT launch. `.env` seeds the choice
+   * (`OPEN_PAGES`), and the Settings card moves it for the sessions that follow — a browser has
+   * already been asked for this one. Answers `null` when the choice moved, or the player's reason;
+   * optional like the mock and on-foot seams, so a caller whose choice is fixed at boot says
+   * which rather than pretending a press changed nothing.
+   */
+  setLaunchPages?: (mode: LaunchMode) => string | null;
+  /**
    * The palette the wall is painted in, and the one writer of it. Optional like the cap, log and
    * mock seams: a caller with no theme state paints `DEFAULT_THEME`, which is the very palette its
    * stylesheet already declares, so `GET /api/theme` still answers truthfully about a wall that
@@ -80,6 +93,13 @@ export interface AppDeps {
    */
   getTheme?: () => Theme;
   setTheme?: (document: unknown) => string | null;
+  /**
+   * The look numbers beside the colours — corner radius, edge thickness, accent strength. Same
+   * shape as the palette: optional, read live, and only the app that owns the running values can
+   * move them, so an app without the seam refuses rather than painting an invented corner.
+   */
+  getLook?: () => Look;
+  setLook?: (document: unknown) => string | null;
   /** The boot logger, so a refused push can be named in the log the player tails. */
   log?: Logger;
   publicDir?: string;
@@ -120,12 +140,29 @@ export function createApp(deps: AppDeps): Express {
     res.sendFile(file);
   };
 
-  app.get(['/overlay', '/overlay/'], (_req, res) => {
-    sendNoCache(res, overlayFile);
+  /**
+   * A page request that carries no token is answered with the address that does. The pages read the
+   * wall and the status over the API, so their own script needs the token in the address it was
+   * opened with (§4.4) — and a player who typed or bookmarked a bare address gets the one that
+   * works. The app's own launch never needs this: `src/browser.ts` asks for the tokened address
+   * directly. A request that already has a token is served as it is, so this cannot loop. The
+   * redirect is relative, so a player who reached the app across the LAN stays on that host rather
+   * than being sent back to loopback.
+   */
+  const tokenlessPage = (req: Request, res: Response, page: string, file: string, token: string): void => {
+    if (typeof req.query.token === 'string' || token === '') {
+      sendNoCache(res, file);
+      return;
+    }
+    res.status(300).setHeader('Location', `${page}?token=${encodeURIComponent(token)}`).end();
+  };
+
+  app.get(['/overlay', '/overlay/'], (req, res) => {
+    tokenlessPage(req, res, '/overlay', overlayFile, deps.config.overlayToken);
   });
 
-  app.get(['/control', '/control/'], (_req, res) => {
-    sendNoCache(res, controlFile);
+  app.get(['/control', '/control/'], (req, res) => {
+    tokenlessPage(req, res, '/control', controlFile, deps.config.controlToken);
   });
 
   /** The stick reader needs no token: it reads the controllers the *browser*
@@ -196,9 +233,15 @@ export function createApp(deps: AppDeps): Express {
     setLogRoot: deps.setLogRoot,
     setMockEnabled: deps.setMockEnabled,
     setHideShipOnFoot: deps.setHideShipOnFoot,
+    // The launch choice is the app's running state too, so the route moves that same value and
+    // the Settings card reads it back from the status it already reads.
+    setLaunchPages: deps.setLaunchPages,
     // The palette is the app's running state too, so the routes read and move that same value.
     getTheme: deps.getTheme,
     setTheme: deps.setTheme,
+    /* The look numbers ride with the palette, so the routes and the card move one set of values. */
+    getLook: deps.getLook,
+    setLook: deps.setLook,
     catalogueFields: deps.catalogue.fields.map((field) => ({
       id: field.id,
       label: field.label,
@@ -208,10 +251,12 @@ export function createApp(deps: AppDeps): Express {
     panels: deps.panels,
     bridge: deps.bridge,
     baseUrl,
+    getLayout: deps.getLayout,
     getLayoutJson: () => JSON.parse(layoutJson(deps.getLayout())),
     setLayout: deps.setLayout,
     getStatus: deps.getStatus,
     getEvents: deps.getEvents,
+    getLogHistory: deps.getLogHistory,
     db: deps.db,
     saveLayoutNamed: deps.saveLayoutNamed,
     listLayoutNamed: deps.listLayoutNamed,
@@ -277,8 +322,47 @@ export function createControlRouter(deps: ControlDeps): Router {
   const capPercent = (): number => deps.getCoverageCap === undefined ? deps.config.coverageCap : deps.getCoverageCap();
   const capFraction = (): number => capPercent() / 100;
   const measure = (layout: Layout) => measureCoverage(layout, undefined, undefined, capFraction());
+
+  /*
+   * The look a copied browser-source address carries with it.
+   *
+   * A saved wall is pinned by name (`&layout=`); the colours and the look numbers are pinned by
+   * value, because there is no name for a player's colours and no file to name. This is the whole
+   * half: the address holds the values, the app reads them, nothing is stored in the browser and
+   * nothing survives a restart. An app whose look is stock gets an empty string, so an untouched
+   * install keeps producing exactly the address it did before — the suffix is added only when there
+   * is something to replay, and `&layout=`, `&wallrgb=` and `&look=` stay three pins that compose
+   * in either order. Percent-encoded like the layout name, because the codec's own `;` and `:` are
+   * query punctuation.
+   */
+  const lookSuffix = (): string => {
+    const parts: string[] = [];
+    if (deps.getTheme !== undefined) {
+      const pin = themePin(deps.getTheme());
+      if (pin !== '') parts.push(`wallrgb=${encodeURIComponent(pin)}`);
+    }
+    if (deps.getLook !== undefined) {
+      const pin = lookPin(deps.getLook());
+      if (pin !== '') parts.push(`look=${encodeURIComponent(pin)}`);
+    }
+    return parts.length === 0 ? '' : `&${parts.join('&')}`;
+  };
+
   const overlayUrlFor = (name: string): string =>
-    `${base}/overlay?token=${overlayToken}&layout=${encodeURIComponent(name)}`;
+    `${base}/overlay?token=${overlayToken}&layout=${encodeURIComponent(name)}${lookSuffix()}`;
+
+  /* A copied address must be one of this app's own pages — the port alone is not enough. */
+  const addressBelongsToApp = (given: string): boolean => {
+    if (!given.startsWith(`${base}/`)) return false;
+    const path = given.slice(base.length + 1).split('?')[0];
+    return path === 'overlay' || path === 'control' || path === 'hotas';
+  };
+  const baseOf = (given: string): string => {
+    const withoutQuery = given.split('?')[0];
+    const schemeEnd = withoutQuery.indexOf('://');
+    const pathStart = withoutQuery.indexOf('/', schemeEnd + 3);
+    return pathStart === -1 ? withoutQuery : withoutQuery.slice(0, pathStart);
+  };
 
   router.get('/state', (_req, res) => {
     const layout = deps.getLayoutJson();
@@ -287,7 +371,8 @@ export function createControlRouter(deps: ControlDeps): Router {
       layout,
       grid: gridForLayoutJson(layout),
       links: {
-        overlay: `${base}/overlay?token=${overlayToken}`,
+        // The links carry the look the app paints now, so a copied browser source replays it.
+        overlay: `${base}/overlay?token=${overlayToken}${lookSuffix()}`,
         hotas: `${base}/hotas`,
         // The console link carries the control token, the same way the overlay links carry theirs:
         // a player pasting it back into a browser has to land on the page, not on a refusal.
@@ -343,19 +428,19 @@ export function createControlRouter(deps: ControlDeps): Router {
     }
   });
 
-  // §7-6: the coverage cap is a control, not only a boot value (ask 4). The console drags a
-  // slider; this writes the running value, which the wall and the status card then measure
-  // against. A percentage of the 1920x1080 frame, 1..100 — `COVERAGE_CAP` in `.env` seeds it at
-  // boot, and 10 % is the recommended default, which is about 11 cells of 70 px. Setting a cap
-  // the current wall already breaks is not a refusal: the wall stays as it is and the answer
-  // names the area, because "my wall is bigger than the brief" is a fact to report.
+  // §7-6: the coverage cap is a control, not only a boot value (ask 4). The console moves a native
+  // range input; this writes the running value, which the wall and the status card then measure
+  // against. Bounds live in `src/layout.ts` (10..50, default 10) and travel in the coverage
+  // payload, so the page has no numbers of its own. Setting a cap the current wall already breaks
+  // is not a refusal: the wall stays as it is and the answer names the area, because "my wall is
+  // bigger than the brief" is a fact to report.
   router.put('/coverage-cap', (req: Request, res: Response) => {
     const body = req.body;
     const percent = typeof body === 'object' && body !== null && !Array.isArray(body) && typeof (body as Record<string, unknown>).percent === 'number'
       ? (body as Record<string, unknown>).percent as number
       : Number.NaN;
-    if (!Number.isInteger(percent) || percent < 1 || percent > 100) {
-      res.status(400).json({ ok: false, error: 'coverage cap must be a whole percent between 1 and 100' });
+    if (!Number.isInteger(percent) || percent < COVERAGE_MIN || percent > COVERAGE_MAX) {
+      res.status(400).json({ ok: false, error: `coverage cap must be a whole percent between ${COVERAGE_MIN} and ${COVERAGE_MAX}` });
       return;
     }
     if (deps.setCoverageCap === undefined) {
@@ -368,7 +453,41 @@ export function createControlRouter(deps: ControlDeps): Router {
     res.json({
       ok: true,
       percent,
+      min: COVERAGE_MIN,
+      max: COVERAGE_MAX,
       note: `the cap is ${percent} % of 1920x1080 — ${Math.round((percent / 100) * 1920 * 1080)} px², which is what the wall's slots have to fit under`,
+    });
+  });
+
+  // The large-stick scale: a layout edit like any other, applied atomically. Every `sticks` slot
+  // is resized to the footprint the requested percentage needs, anchored at its current top-left,
+  // and the whole result goes through the same validation, collision checks and coverage cap as a
+  // drag before it is saved. If any slot cannot fit, nothing changes and the answer names the
+  // blocking panel or cap; the wall never overwrites a neighbour.
+  router.put('/hotas-scale', (req: Request, res: Response) => {
+    const body = req.body;
+    const scale = typeof body === 'object' && body !== null && !Array.isArray(body) && typeof (body as Record<string, unknown>).scale === 'number'
+      ? (body as Record<string, unknown>).scale as number
+      : Number.NaN;
+    if (!Number.isInteger(scale) || scale < HOTAS_SCALE_MIN || scale > HOTAS_SCALE_MAX || (scale - HOTAS_SCALE_MIN) % HOTAS_SCALE_STEP !== 0) {
+      res.status(400).json({ ok: false, error: `HOTAS scale must be a whole percent between ${HOTAS_SCALE_MIN} and ${HOTAS_SCALE_MAX} in steps of ${HOTAS_SCALE_STEP}` });
+      return;
+    }
+    const result = resizeHotasSlots(deps.getLayout(), scale, deps.panels, capFraction());
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
+      return;
+    }
+    deps.setLayout(result.layout);
+    const side = hotasSlotSide(scale);
+    res.json({
+      ok: true,
+      scale,
+      side,
+      layout: deps.getLayoutJson(),
+      grid: layoutGrid(result.layout),
+      coverage: measure(result.layout),
+      note: `the wall's sticks panels now draw at ${scale}% inside a ${side}x${side} reservation`,
     });
   });
 
@@ -429,6 +548,41 @@ export function createControlRouter(deps: ControlDeps): Router {
     });
   });
 
+  // The launch choice (ask: "there could be options to open browser on launch"). `.env` seeds it
+  // (`OPEN_PAGES`), and this route moves it for the sessions that follow — a browser has already
+  // been asked for this one, so the answer says what the NEXT launch will do rather than pretending
+  // a page was opened under the press. The status payload's `launch.mode` is what the Settings card
+  // reads back, so the option rows and the result rows on that card cannot disagree.
+  router.put('/open-pages', (req: Request, res: Response) => {
+    const body = req.body;
+    const asked = typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? (body as Record<string, unknown>).pages
+      : undefined;
+    /* The mode is one of this build's own words or nothing the app can act on; `LAUNCH_MODES.find`
+       is what narrows the player's string to that type, so the reason below can name the body. */
+    const pages = typeof asked === 'string'
+      ? LAUNCH_MODES.find((offer: LaunchMode) => offer === asked)
+      : undefined;
+    if (pages === undefined) {
+      res.status(400).json({ ok: false, error: 'say which pages the app should open at launch: {"pages": "both"}, "control", "overlay" or "none"' });
+      return;
+    }
+    if (deps.setLaunchPages === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no launch choice to move — OPEN_PAGES in .env is fixed for it' });
+      return;
+    }
+    const refusal = deps.setLaunchPages(pages);
+    if (refusal !== null) {
+      res.status(400).json({ ok: false, error: refusal });
+      return;
+    }
+    res.json({
+      ok: true,
+      pages,
+      note: `the next launch asks this machine's browser for ${modeWords(pages)}. This session's pages stay as they are — nothing is opened or closed by this press.`,
+    });
+  });
+
   // The on-foot display switch: when on, ship-only panels are left off the wall while the player
   // is on foot. A body without a boolean is refused rather than guessed; the status payload's
   // `onFoot.hideShip` is what the Settings card reads back, so the card and the wall agree.
@@ -484,6 +638,40 @@ export function createControlRouter(deps: ControlDeps): Router {
     return { ok: true, stock: themeIsDefault(colors), slots, colors };
   };
 
+  /* The look numbers beside the colours (the corner, the edge, the accent's strength). Bounds and
+     current values only — every number is judged here so a card cannot send a 40 px radius and a
+     wall cannot invent one. */
+  const lookPayload =(): { ok: boolean; stock: boolean; current: Look; values: { [key: string]: string } } & LookBounds => {
+    const current: Look = deps.getLook === undefined ? defaultLook() : deps.getLook();
+    const bounds = lookBounds();
+    const values: Record<string, string> = {};
+    for (const key of Object.keys(bounds)) values[key] = String(current[key as keyof Look]);
+    return {
+      ok: true,
+      stock: lookIsDefault(current),
+      current,
+      values,
+      ...bounds,
+    };
+  };
+
+  router.get('/look', (_req, res) => {
+    res.json(lookPayload());
+  });
+
+  router.put('/look', (req: Request, res: Response) => {
+    if (deps.setLook === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no look to change — it paints the stock stylesheet, and nothing here can re-point it' });
+      return;
+    }
+    const refusal = deps.setLook(req.body);
+    if (refusal !== null) {
+      res.status(400).json({ ok: false, error: refusal });
+      return;
+    }
+    res.json(lookPayload());
+  });
+
   router.get('/theme', (_req, res) => {
     res.json(themePayload());
   });
@@ -501,6 +689,22 @@ export function createControlRouter(deps: ControlDeps): Router {
     /* The new palette is answered in the same shape as the getter, so the card repaints from the
        press itself and never waits for a frame. */
     res.json(themePayload());
+  });
+
+  // The printed page addresses are blurred on the card, so the real characters reach the
+  // clipboard through this call rather than through the screen. The route only hands back what
+  // it was given, after checking it belongs to this app — a player's stream never sees it.
+  router.post('/url', (req: Request, res: Response) => {
+    const given = typeof req.query.url === 'string' ? req.query.url : typeof req.body.url === 'string' ? req.body.url : '';
+    if (given === '') {
+      res.status(400).json({ ok: false, error: 'the address to copy comes in `url` — an empty body copies nothing' });
+      return;
+    }
+    if (!addressBelongsToApp(given)) {
+      res.status(400).json({ ok: false, error: `only addresses of this app can be copied, and ${baseOf(given)} is not one of them` });
+      return;
+    }
+    res.json({ ok: true, url: given });
   });
 
   // §7-1 save-as: a look the player built gets a name and a file under `data/layouts/`, so a wall
@@ -573,6 +777,25 @@ export function createControlRouter(deps: ControlDeps): Router {
 
   router.get('/events', (_req, res) => {
     res.json(deps.getEvents());
+  });
+
+  // Persisted game-log history: parsed mission records and structured damage marks, bounded to
+  // the newest sessions and records. `/api/state` stays small; the Dashboard asks for this only
+  // when the player selects a session.
+  router.get('/log-history', (req: Request, res: Response) => {
+    if (deps.getLogHistory === undefined) {
+      res.json({
+        sessions: [],
+        selected: null,
+        records: [],
+        totalRecords: 0,
+        truncated: false,
+        note: 'this app has no game-log history archive',
+      });
+      return;
+    }
+    const session = typeof req.query.session === 'string' && req.query.session !== '' ? req.query.session : undefined;
+    res.json(deps.getLogHistory(session));
   });
 
   // §7-4: the picker needs more than the catalogue's four columns — the panel's span, accent,
@@ -699,10 +922,12 @@ export interface ControlDeps {
   panels: PanelDef[];
   bridge: Bridge | null;
   baseUrl: string;
+  getLayout: () => Layout;
   getLayoutJson: () => unknown;
   setLayout: (layout: Layout) => void;
   getStatus: () => StatusPayload;
   getEvents: () => unknown[];
+  getLogHistory?: (session?: string) => LogHistoryPayload;
   saveLayoutNamed: (name: string, layout: Layout) => string;
   listLayoutNamed: () => string[];
   loadLayoutNamed: (name: string) => Layout;
@@ -729,6 +954,13 @@ export interface ControlDeps {
   /** Move the on-foot display switch; answers `null` when it moved, or the player's reason. */
   setHideShipOnFoot?: (on: boolean) => string | null;
   /**
+   * Move the launch choice — which pages this app asks its browser for at the NEXT launch — for
+   * `PUT /api/open-pages`. Answers `null` when the choice moved, or the player's reason. Optional
+   * like the mock and on-foot seams: an app whose choice is fixed at boot answers with the reason
+   * rather than accepting a press that changed nothing.
+   */
+  setLaunchPages?: (mode: LaunchMode) => string | null;
+  /**
    * The palette the wall is painted in, and the one writer of it. Optional like the cap, log and
    * mock seams: an app with no theme state paints `DEFAULT_THEME`, which is the very palette its
    * stylesheet already declares, so `GET /api/theme` still answers truthfully about a wall that
@@ -738,6 +970,9 @@ export interface ControlDeps {
    */
   getTheme?: () => Theme;
   setTheme?: (document: unknown) => string | null;
+  /* The look numbers beside the colours, read and moved the same way as the palette. */
+  getLook?: () => Look;
+  setLook?: (document: unknown) => string | null;
   db: DbWriter | null;
 }
 

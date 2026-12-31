@@ -16,11 +16,12 @@
 // machine, whose registry knows nothing about the game's install.
 //
 // The log is a transcript of the game's own notices (`<time> [Level] <Tag> message [Team][System]`),
-// not a game-state feed. What it says feeds exactly two things: the events card (a tagged notice at
-// a time, verbatim) and the damage/injury marks on the holograms. A line counts as damage only when
-// the game itself said so; when the log reports none, the holograms carry no marks. They are never
-// filled from telemetry-derived state — the telemetry's damage flags are a guess about what hurt the
-// ship, not a record that it was hurt.
+// not a game-state feed. What it says feeds three things: the events card (a tagged notice at
+// a time, verbatim), the mission record the Dashboard card prints — contracts, mission and
+// objective states, the zone and comms notices — and the damage/injury marks on the holograms.
+// A line counts as damage only when the game itself said so; when the log reports none, the
+// holograms carry no marks. They are never filled from telemetry-derived state — the telemetry's
+// damage flags are a guess about what hurt the ship, not a record that it was hurt.
 //
 // The parsing is grounded in the real sample at `/home/trbl/shared/Game.log` (7,855 lines): its tags
 // are notices like `SHUDEvent_OnNotification` and `AttachmentReceived`; its only "damage" hits are
@@ -34,6 +35,7 @@
 
 import { statSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createLogger, type Logger } from './logger.ts';
 
 export interface GameLogEvent {
@@ -68,6 +70,13 @@ export interface GameLogInfo {
   shipDamageLines: string[];
   /** Lines that reported injury to the player's suit or body, verbatim. */
   suitDamageLines: string[];
+  /** The same damage marks in structured form: time, ship/suit, and the verbatim line. */
+  damage: DamageRecord[];
+  /** The mission record — contracts, mission and objective states, zone and comms notices —
+     oldest first, each line the game's own words. Read on every line, kept below FEED_CAP. */
+  feed: FeedRecord[];
+  /** The archive session the live reading is being written to, or `null` when none is open. */
+  sessionId?: string | null;
   /** Whether this machine could find the install on its own at all, and what stopped it. */
   autoDetect?: boolean;
   note?: string;
@@ -76,6 +85,58 @@ export interface GameLogInfo {
 
 /** A tag the game wrote. `SHUDEvent_OnNotification` is a notification; the rest is the log's own. */
 const TAG_KEEP = /^(?:SHUDEvent_OnNotification|AccountLoginCharacterStatus_Character|ItemPortItemParked|LandingArea_UnregisterFromExternalSystems_StowingVehicle|CInsuranceComponent::ResolveInsurancePromise|AttachmentReceived|SystemQuit|SystemInitiated_ShenCloud|ClientShutdown|CloudClientRequestShutdown|GameVersion)$/;
+
+/* The kinds the mission reader knows, exactly — the card prints these words, and a line the
+   reader does not classify here is not recorded at all, so this list is the whole truth of
+   what the Dashboard can say. */
+export const FEED_KINDS = [
+  'contract', // a contract accepted — the SHUD's own "Contract Accepted:" notice
+  'contract-changed', // the game replaced the contract while playing ("Contract Changed")
+  'mission-start', // the mission begun — the mission log's own MissionStart comms line
+  'mission-ended', // the mission ended — MissionEnded, <EndMission>, and the state it reached
+  'objective-new', // an objective the SHUD announced — "New Objective: Go to Campsite"
+  'objective-upserted', // an objective the mission services handed the player, still in progress
+  'objective-complete', // an objective completed — the push message or the HUD's own notice
+  'objective-failed', // an objective failed or abandoned
+  'objective-updated', // the mission log rewrote an objective's display entry
+  'phase-notice', // the mission's current phase — the id=phase_… lines the mission log keeps
+  'notice-zone', // a zone notice the HUD raised — Ungoverned Jurisdiction, Armistice, ...
+  'notice-channel', // the comms channel joined or left — the ship's own radio
+  'notice-reward', // a reward the HUD showed on its own — the "[50 Rep]" beside a contract
+  'medical', // medical inventory token flow — putting things back, never injury by itself
+  'ship-destroyed', // a ship destroyed — <Vehicle Destroyed>, the game's own reason and killer
+  'respawn-scheduled', // a respawn scheduled — [EASpawn] ScheduleRespawn, with the game's reason
+  'respawn-done', // the respawn performed — [EASpawn] PerformRespawn, the player by name
+];
+
+/* One line of the mission record. `label` is the thing's own name where the line names one —
+   the contract's title, the objective's words the HUD showed, the comms channel — and empty
+   where the line only names an id. `text` is the game's own words for anything else the row
+   needs (the reward amount, a zone's "Combat Prohibited"), kept verbatim because the wording
+   is the game's, not ours. `mission`, `contract` and `objective` carry the ids the line names,
+   empty when it does not; the game's all-zero ids mean "no mission" and are kept as empty.
+   `at` is the line's own time in UTC ms, 0 when the line carried none. */
+export interface FeedRecord {
+  at: number;
+  kind: string;
+  label: string;
+  text: string;
+  source: string;
+  mission: string;
+  contract: string;
+  objective: string;
+}
+
+/** One structured damage mark, kept beside the verbatim line so the archive and DB can project it. */
+export interface DamageRecord {
+  at: number;
+  who: 'ship' | 'suit';
+  line: string;
+}
+
+/* The cap on kept records. A long session logs a few hundred mission lines; the card shows
+   the newest rows of the list, and the list stays oldest-first so the story reads in order. */
+const FEED_CAP = 400;
 
 /** Tags that name damage to the ship or to the player. Nothing here guesses. */
 const DAMAGE_TAGS = /(?:^|::)(?:Damage|Damaged|Destroyed|Wrecked|Exploded)$/;
@@ -116,6 +177,196 @@ export function damageFor(event: GameLogEvent): 'ship' | 'suit' | null {
   // has to say the damage happened, which is why the VFX `[Damage_Hit]` errors answer null:
   // they name neither the suit nor the player.
   if (SUIT_DAMAGE_WORDS.test(haystack) && /\bdamage|destroyed|injur/i.test(haystack)) return 'suit';
+  return null;
+}
+
+/** One parsed line's structured damage mark, or `null` when the line reports none. */
+export function damageRecordFor(event: GameLogEvent, line: string): DamageRecord | null {
+  const who = damageFor(event);
+  if (who === null) return null;
+  return { at: event.time ?? 0, who, line };
+}
+
+/**
+ * The fingerprint of a log's opening line. It is stable while the game appends to the same file
+ * and changes when the game replaces `game.log` with a new session's file. A file with no complete
+ * line yet has no fingerprint, because its opening line is still being written.
+ */
+export function logFingerprint(bytes: Buffer): string {
+  const newline = bytes.indexOf(0x0a);
+  if (newline < 0) return '';
+  const first = bytes.subarray(0, Math.min(newline, 512));
+  return createHash('sha256').update(first).digest('hex');
+}
+
+/* An id the line names. The mission services write `mission_id`, the HUD writes `MissionId:
+   [uuid]`, the end-of-mission line writes `MissionId[uuid]` — one pattern for all three. An
+   all-zero id is the game's own "no mission", so it answers empty rather than a placeholder. */
+/* An id the line names. The mission services write `mission_id`, the HUD writes `MissionId:
+   [uuid]`, the end-of-mission line writes `MissionId[uuid]` — one pattern for all three. A
+   phase's id is spelled `phase_…` beside `objective_id`, so the prefix is kept: naming the
+   phase is the fact, not a mangled uuid. An all-zero id is the game's own "no mission". */
+const FEED_ID = (name: string) => new RegExp(String.raw`${name}[ _]?id[:\s\[]*((?:phase_)?[0-9a-fA-F-]{8}[0-9a-fA-F-]*)`, 'i');
+const ZERO_ID = /^0{8}-0{4}-/;
+
+function idOf(re: RegExp, text: string): string {
+  const match = re.exec(text);
+  if (match === null) return '';
+  return ZERO_ID.test(match[1]) ? '' : match[1];
+}
+
+/* The words inside the HUD's own markup. A notification's text is quoted, its emphasis is
+   `<EM4>…</EM4>`, and the queue bookkeeping after the closing quote is not part of it. */
+const NOTICE_QUOTED = /Added notification "([^"]*)/;
+const NOTICE_EMPHASIS = /<EM4>\[([^\]]*)\]<\/EM4>/;
+
+function noticeOf(text: string): { clean: string; reward: string } {
+  const quoted = NOTICE_QUOTED.exec(text);
+  if (quoted === null) return { clean: '', reward: '' };
+  const emphasis = NOTICE_EMPHASIS.exec(quoted[1]);
+  const clean = quoted[1].replace(NOTICE_EMPHASIS, '').replace(/:\s+$/, '').trim();
+  return { clean, reward: emphasis === null ? '' : emphasis[1].trim() };
+}
+
+/* A contract line reads "Title - (Who offered it)"; the title alone is the name. */
+function contractTitle(words: string): string {
+  const cut = / - \([^)]*\)/.exec(words);
+  return cut === null ? words.trim() : words.slice(0, cut.index).trim();
+}
+
+/* The mission record reader. Every shape here is one the real sample at `test/Game.log`
+   actually writes — see docs/event-feed.md — and a line none of them matches is not recorded
+   at all, so the card never shows a row the game did not write. The state pushes and the HUD
+   notices are read separately on purpose: the `<UpdateNotificationItem>` lines only repeat a
+   notice the SHUD line already carried, with the game's own fade actions beside them. */
+export function feedFor(event: GameLogEvent): FeedRecord | null {
+  const at = event.time ?? 0;
+  const text = event.text;
+  const tag = event.tag;
+
+  const make = (kind: string, label: string, more: string, mission: string, contract: string, objective: string): FeedRecord => ({
+    at,
+    kind,
+    label,
+    text: more,
+    source: 'game-log',
+    mission,
+    contract,
+    objective,
+  });
+
+  if (tag === 'MissionEnded' || tag === 'EndMission') {
+    const mission = idOf(FEED_ID('mission'), text);
+    const state = /mission_state\s+([A-Z_]+)|CompletionType\[([^\]]*)\]/.exec(text);
+    const reached = state === null ? '' : (state[1] ?? state[2] ?? '').toLowerCase().replace(/^mission_state_/, '');
+    const label = reached.includes('completed') || reached === 'complete' ? 'completed' : reached.includes('failed') || reached.includes('abandon') ? 'failed' : '';
+    return make('mission-ended', label, '', mission, '', '');
+  }
+
+  if (tag.includes('MissionStartComms')) {
+    return make('mission-start', '', '', idOf(FEED_ID('mission'), text), idOf(FEED_ID('contract'), text), '');
+  }
+
+  if (tag === 'ObjectiveUpserted') {
+    const state = /state\s+([A-Z_]+)/.exec(text);
+    if (state === null) return null;
+    const created = /created\s+(\d)/.exec(text);
+    const again = created !== null && created[1] === '0';
+    const mission = idOf(FEED_ID('mission'), text);
+    const objective = idOf(FEED_ID('objective'), text);
+    if (state[1].includes('COMPLETED')) return make('objective-complete', '', '', mission, '', objective);
+    if (state[1].includes('FAILED') || state[1].includes('ABANDON')) return make('objective-failed', '', '', mission, '', objective);
+    // A push that re-states an objective the player is already in (the sample does this at
+    // 21:40:33 for a still-hidden one) is the services' bookkeeping, not a record.
+    if (again) return null;
+    return make('objective-upserted', '', '', mission, '', objective);
+  }
+
+  if (tag === 'CMissionLogEntry::UpdateActiveObjective') {
+    const named = /id=(phase_)?([0-9a-fA-F-]{8}[0-9a-fA-F-]*)/.exec(text);
+    if (named === null) return null;
+    const id = `${named[1] ?? ''}${named[2]}`;
+    if (named[1] !== undefined && named[1] !== '') return make('phase-notice', '', '', '', '', id);
+    return make('objective-updated', '', '', '', '', id);
+  }
+
+  /* Medical: the sample's medical lines are all the ship's own inventory-token flow — the
+     player taking or putting back an item in a compartment named Medical. That is not injury,
+     so the record keeps no invented label; the subject's own name is the game's words. */
+  if (tag === 'Inventory Token Flow') {
+    if (!/[Mm]edical/.test(text)) return null;
+    const subject = /(?:Inventory|Entity)\[([A-Za-z0-9_]+_medical[A-Za-z0-9_]*)/i.exec(text);
+    if (subject === null) return null;
+    return make('medical', '', subject[1], '', '', '');
+  }
+
+  if (tag === 'SHUDEvent_OnNotification') {
+    const notice = noticeOf(text);
+    if (notice.clean === '') return null;
+    const words = notice.clean;
+    const reward = notice.reward;
+    const accepted = /^Contract Accepted:\s*(.*)$/is.exec(words);
+    if (accepted !== null) {
+      const title = contractTitle(accepted[1]);
+      return make('contract', title, reward === '' ? '' : `reputation reward: ${reward}`, idOf(FEED_ID('Mission'), text), '', '');
+    }
+    const changed = /^Contract Changed:\s*(.*)$/is.exec(words);
+    if (changed !== null) return make('contract-changed', contractTitle(changed[1]), '', idOf(FEED_ID('Mission'), text), '', '');
+    const announced = /^New Objective:\s*(.*)$/is.exec(words);
+    if (announced !== null) return make('objective-new', announced[1].trim(), '', idOf(FEED_ID('Mission'), text), '', idOf(FEED_ID('Objective'), text));
+    const done = /^Objective Complete:\s*(.*)$/is.exec(words);
+    if (done !== null) return make('objective-complete', done[1].trim(), '', idOf(FEED_ID('Mission'), text), '', idOf(FEED_ID('Objective'), text));
+    const failed = /^Objective Failed:\s*(.*)$/is.exec(words);
+    if (failed !== null) return make('objective-failed', failed[1].trim(), '', idOf(FEED_ID('Mission'), text), '', idOf(FEED_ID('Objective'), text));
+    const channel = /channel '([^']*)'/i.exec(words);
+    if (channel !== null) return make('notice-channel', channel[1], '', '', '', '');
+    const zone = /^(Entered|Entering|Left|Leaving)\s+(.*)$/i.exec(words);
+    if (zone !== null) {
+      /* "Entering Armistice Zone - Combat Prohibited" — the zone's name and the game's own
+         warning about it are two facts, so the row keeps the name and quotes the warning. */
+      const parts = zone[2].split(/ - /);
+      return make('notice-zone', parts[0].trim(), parts.slice(1).join(' - ').trim(), '', '', '');
+    }
+    // The reward the HUD shows by itself, beside a contract it never re-announces ("Cease
+    // and Desist … [50 Rep]" at mission's end). Same markup as an accepted contract's.
+    if (reward !== '') return make('notice-reward', contractTitle(words), `reputation reward: ${reward}`, idOf(FEED_ID('Mission'), text), '', '');
+    return null;
+  }
+  /* A ship destroyed, the game's own reason. The line names the class, the owner and driver
+     ids, and the killer by handle — "killer 'X'" is a kill *credit*, not a death tag, and the
+     only "kills" the real logs ever write are this handle and a contract title. */
+  if (tag === 'Vehicle Destroyed') {
+    const vessel = /^Vehicle\s+'([^']+)'[^']*class\s+'([^']*)'/.exec(text);
+    if (vessel === null) return null;
+    const detail = (name: RegExp): string => {
+      const found = name.exec(text);
+      return found === null ? '' : found[1];
+    };
+    const reason = detail(/destroyed:\s*reason\s+\[([^\]]*)\]/);
+    const killer = detail(/killer\s+'([^']*)'/);
+    return make(
+      'ship-destroyed',
+      vessel[2] === '' ? vessel[1] : vessel[2],
+      killer === '' ? `the game's own reason: ${reason}` : `the game's own reason: ${reason} — killer: ${killer}`,
+      '',
+      '',
+      '',
+    );
+  }
+  /* The [EASpawn] lines: a scheduled respawn names the player and the game's reason for the
+     spawn, a performed one names the player by name and id. SpawnStateTransition and ReviveAll
+     Players are the state machine's and a game-start's — neither is claimed as the player's
+     death, and the census says ReviveAllPlayers only ever fired at a game start. */
+  if (tag === '[EASpawn] ScheduleRespawn' || tag === '[EASpawn] PerformRespawn') {
+    const player = /player:([^\s]+)\s+id:(\d+)/.exec(text);
+    if (player === null) return null;
+    const why = /reason:([^\s]+)/.exec(text);
+    if (tag === '[EASpawn] ScheduleRespawn') {
+      return make('respawn-scheduled', player[1], why === null ? '' : `the game's reason: ${why[1]}`, '', '', '');
+    }
+    return make('respawn-done', player[1], '', '', '', '');
+  }
+
   return null;
 }
 
@@ -185,8 +436,11 @@ export interface LogFs {
   exists: (path: string) => boolean;
   /** The names inside a folder, as they are on disk, or `[]` when it is not a folder. */
   list: (path: string) => string[];
-  /** The bytes after `from`, and the file's whole size, so a rotation is detectable. */
-  read: (path: string, from: number) => { bytes: Buffer; size: number };
+  /**
+   * The bytes after `from`, the file's whole size and the prefix fingerprint of its opening line.
+   * The fingerprint is what distinguishes a rotated file from the same file still being appended.
+   */
+  read: (path: string, from: number) => { bytes: Buffer; size: number; fingerprint?: string };
 }
 
 const DEFAULT_FS: LogFs = {
@@ -207,7 +461,7 @@ const DEFAULT_FS: LogFs = {
   },
   read: (path: string, from: number) => {
     const bytes = readFileSync(path);
-    return { bytes: bytes.slice(from), size: bytes.length };
+    return { bytes: bytes.slice(from), size: bytes.length, fingerprint: logFingerprint(bytes) };
   },
 };
 
@@ -262,6 +516,18 @@ export interface GameLogOptions {
   fs?: LogFs;
   registry?: RegRunner;
   logger?: Logger;
+  /** The persistent archive this reading appends its parsed records to, when one is enabled. */
+  archive?: GameLogArchive;
+}
+
+/** The slice of `LogArchive` the tailer uses, kept structural so the log layer stays independent. */
+export interface GameLogArchive {
+  resume: (file: string) => { file: string; sessionId: string; offset: number; fingerprint: string } | null;
+  start: (file: string, meta: { origin: string; branch: string }, fingerprint: string) => string;
+  append: (sessionId: string, offset: number, feed: FeedRecord | null, damage: DamageRecord | null) => boolean;
+  advance: (sessionId: string, file: string, offset: number, fingerprint: string) => void;
+  clear: (endedAt?: number) => void;
+  recordsOf?: (sessionId: string) => Array<FeedRecord | DamageRecord | { type: string }>;
 }
 
 /** The folder a path names, as its own last component — how a branch folder spells itself. */
@@ -330,6 +596,9 @@ export function createGameLog(options: GameLogOptions): GameLogState {
     events: [],
     shipDamageLines: [],
     suitDamageLines: [],
+    damage: [],
+    feed: [],
+    sessionId: null,
     /* auto-detection is only ever possible where both halves of the truth agree: the registry is a
        Windows thing, and the game's own install is only known to the machine the game runs on. An
        app opened across a LAN is on the streaming machine, whose registry answers nothing about the
@@ -358,23 +627,56 @@ export function createGameLog(options: GameLogOptions): GameLogState {
     info.error = probe.error;
   }
 
-  /* where the next read starts in the file, and whether the game already quit — both belong to
-     the reading, and `setRoot` resets them when the player names another folder. */
+  /* where the next read starts in the file, whether the game already quit, and the opening-line
+     fingerprint that tells the same file being appended to from a new session's replacement. */
   let offset = 0;
   let quit = false;
+  let fingerprint = '';
+  let sessionId: string | null = null;
+  let resumeTried = false;
+
+  function resetLive(): void {
+    info.events = [];
+    info.shipDamageLines = [];
+    info.suitDamageLines = [];
+    info.damage = [];
+    info.feed = [];
+    info.linesRead = 0;
+    info.watching = false;
+  }
+
+  function resetArchiveReading(): void {
+    options.archive?.clear();
+    sessionId = null;
+    info.sessionId = null;
+    offset = 0;
+    quit = false;
+    fingerprint = '';
+    resumeTried = false;
+  }
+
+  function startArchiveSession(file: string, fp: string): string | null {
+    if (options.archive === undefined) {
+      sessionId = null;
+      return null;
+    }
+    const id = options.archive.start(file, {
+      origin: info.source === 'none' ? 'unknown' : info.source,
+      branch: info.branch ?? '',
+    }, fp);
+    sessionId = id;
+    info.sessionId = id;
+    return id;
+  }
 
   function setRoot(root: string): string | null {
     const trimmed = root.trim();
     /* naming a folder starts a new reading. What another folder said, or what this one said
        before the player changed their mind, is not this folder's: the marks on the holograms
-       follow the file that is open now, so an empty field means no marks. */
-    info.events = [];
-    info.shipDamageLines = [];
-    info.suitDamageLines = [];
-    info.linesRead = 0;
-    info.watching = false;
-    offset = 0;
-    quit = false;
+       follow the file that is open now, so an empty field means no marks. The archive closes the
+       session it was writing and forgets the old cursor: the next file starts a new session. */
+    resetLive();
+    resetArchiveReading();
     if (trimmed === '') {
       /* the field was cleared: back to no folder, and the discovery path gets another try */
       info.source = 'none';
@@ -395,7 +697,6 @@ export function createGameLog(options: GameLogOptions): GameLogState {
     info.liveFolders = probe.liveFolders;
     info.file = probe.file;
     info.error = probe.error;
-    offset = 0;
     return probe.error;
   }
 
@@ -423,33 +724,127 @@ export function createGameLog(options: GameLogOptions): GameLogState {
     info.error = probe.error;
   }
 
+  /** Hydrate the live info from the archive's records when a restart resumes the same session. */
+  function hydrateFromArchive(id: string): void {
+    if (options.archive?.recordsOf === undefined) return;
+    for (const raw of options.archive.recordsOf(id)) {
+      const record = raw as unknown as { type?: string; kind?: string; who?: string; line?: string };
+      if (record.type === 'feed' && record.kind !== undefined) {
+        pushBounded(info.feed, raw as FeedRecord, FEED_CAP);
+      } else if (record.type === 'damage' && (record.who === 'ship' || record.who === 'suit') && typeof record.line === 'string') {
+        const mark = raw as unknown as DamageRecord;
+        if (mark.who === 'ship') pushBounded(info.shipDamageLines, mark.line, 20);
+        else pushBounded(info.suitDamageLines, mark.line, 20);
+        pushBounded(info.damage, mark, 20);
+      }
+    }
+  }
+
   function step(): void {
     discover();
-    if (info.file === null || quit) return;
-    let read = fs.read(info.file, offset);
-    if (read.size < offset) {
-      /* the game rotated the file; start over rather than lose the new half */
-      offset = 0;
-      read = fs.read(info.file, 0);
+    const file = info.file;
+    if (file === null) return;
+
+    let read = fs.read(file, offset);
+    let fp = read.fingerprint;
+    let replaced = read.size < offset || (fingerprint !== '' && fp !== undefined && fp !== fingerprint);
+
+    /* First look at a file with no active session: continue the saved cursor when the same
+       untouched file is still open, otherwise begin a new archive session. */
+    if (sessionId === null && !resumeTried) {
+      resumeTried = true;
+      const cursor = options.archive?.resume(file) ?? null;
+      const matches = cursor !== null
+        && read.size >= cursor.offset
+        && (cursor.fingerprint === '' || fp === undefined || cursor.fingerprint === fp);
+      if (cursor !== null && matches) {
+        offset = cursor.offset;
+        fingerprint = cursor.fingerprint || fp || '';
+        sessionId = cursor.sessionId;
+        info.sessionId = sessionId;
+        read = fs.read(file, offset);
+        fp = read.fingerprint;
+        replaced = read.size < offset || (fingerprint !== '' && fp !== undefined && fp !== fingerprint);
+        if (!replaced) {
+          hydrateFromArchive(sessionId);
+          info.watching = true;
+        }
+      }
+      if (sessionId === null || replaced) {
+        if (replaced && sessionId !== null) {
+          /* the cursor's session belongs to a file that is gone; start a new session for the new file */
+        }
+        if (replaced) {
+          resetLive();
+          quit = false;
+          offset = 0;
+          read = fs.read(file, 0);
+          fp = read.fingerprint;
+          replaced = false;
+        }
+        fingerprint = fp ?? '';
+        startArchiveSession(file, fingerprint);
+      }
     }
-    /* a line the game cut mid-write is held back to the byte until the next step */
-    const last = read.bytes.lastIndexOf(0x0a);
-    if (last < 0) return;
-    const text = read.bytes.slice(0, last + 1).toString('utf8');
-    offset = offset + last + 1;
-    const lines = text.split(/\r?\n/);
-    const complete = lines.slice(0, lines.length - 1);
-    if (complete.length === 0) return;
-    info.watching = true;
-    info.linesRead += complete.length;
-    for (const line of complete) {
+
+    if (replaced) {
+      /* the game replaced the file with a new session's log (or shrank it): reset offsets, quit
+         state and live data, close the old session and read the new file from its start */
+      resetLive();
+      quit = false;
+      offset = 0;
+      read = fs.read(file, 0);
+      fp = read.fingerprint;
+      fingerprint = fp ?? '';
+      startArchiveSession(file, fingerprint);
+    }
+    if (quit) return;
+
+    if (fp !== undefined && fp !== '' && fingerprint === '') fingerprint = fp;
+
+    const bytes = read.bytes;
+    if (bytes.length === 0) return;
+    let start = 0;
+    let newOffset = offset;
+    let processed = 0;
+    let archiveOk = true;
+    for (let i = 0; i < bytes.length; i += 1) {
+      if (bytes[i] !== 0x0a) continue;
+      const line = bytes.subarray(start, i).toString('utf8').replace(/\r$/, '');
+      const lineOffset = newOffset;
+      newOffset += i - start + 1;
+      start = i + 1;
+      processed += 1;
       const event = parseLogLine(line);
       if (event === null) continue;
       if (event.tag === QUIT_TAG) quit = true;
+      let damageRecord: DamageRecord | null = null;
       const who = damageFor(event);
-      if (who === 'ship') pushBounded(info.shipDamageLines, line, 20);
-      if (who === 'suit') pushBounded(info.suitDamageLines, line, 20);
+      if (who !== null) {
+        damageRecord = { at: event.time ?? 0, who, line };
+        if (who === 'ship') pushBounded(info.shipDamageLines, line, 20);
+        if (who === 'suit') pushBounded(info.suitDamageLines, line, 20);
+        pushBounded(info.damage, damageRecord, 20);
+      }
       if (TAG_KEEP.test(event.tag)) pushBounded(info.events, event, keep);
+      /* the mission reader runs on every parsed line, not only the kept tags: the game's
+         notice tags are noise-filtered by TAG_KEEP, but a contract or an objective push is
+         still a record the Dashboard should show */
+      const record = feedFor(event);
+      if (record !== null) pushBounded(info.feed, record, FEED_CAP);
+      if (sessionId !== null && options.archive !== undefined) {
+        if (!options.archive.append(sessionId, lineOffset, record, damageRecord)) archiveOk = false;
+      }
+    }
+    if (processed === 0) return;
+    offset = newOffset;
+    info.watching = true;
+    info.linesRead += processed;
+    if (fp !== undefined && fp !== '') fingerprint = fp;
+    /* the archive already appended every record before this cursor move; a failed append leaves
+       the cursor behind so a restart re-offers the lines and the loader's dedupe repairs it. */
+    if (sessionId !== null && options.archive !== undefined && archiveOk) {
+      options.archive.advance(sessionId, file, offset, fingerprint);
     }
     if (quit) say.info('game log: the session ended at the quit line');
   }

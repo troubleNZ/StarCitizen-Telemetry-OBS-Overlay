@@ -585,54 +585,83 @@ body {
   overflow: auto;
 }
 
-/* The cap control: a label that says what the number does, and a track the player drags. The
-   knob carries the number it is holding, so the card shows the same figure the route was sent. */
-.console-card.coverage .console-coverage-control {
-  display: block;
+/* The one range control shared by the coverage cap and the HOTAS scale. It is a real
+   `<input type="range">` so pointer drag, keyboard arrows and Home/End all work natively; the
+   stylesheet only replaces the track and thumb with this page's palette. */
+.console-range {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 100%;
+}
+.console-card.coverage .console-range {
   flex-shrink: 0;
   width: 100%;
   margin: 10px 0 0;
 }
-
-/* The recommended mark: 10 % sits at (10-1)/99 of the track, the same arithmetic the knob uses,
-   so the default is visible as a notch rather than something the player has to remember. */
-.console-card.coverage .console-slider {
-  position: relative;
-  display: block;
-  width: 100%;
+.console-range-label {
+  font-family: var(--ui);
+  font-size: 11px;
+  color: var(--ink-dim);
+  line-height: 1.35;
+}
+.console-range-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.console-range-input {
+  flex: 1 1 auto;
+  min-width: 120px;
   height: 22px;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.console-range-input::-webkit-slider-runnable-track {
+  height: 6px;
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 3px;
-  cursor: grab;
 }
-.console-card.coverage .console-slider::before {
-  content: '';
-  position: absolute;
-  left: 9.09%;
-  top: 3px;
-  bottom: 3px;
-  width: 1px;
-  background: var(--life);
-}
-
-/* The knob is `left`-positioned by the page because that is where the pointer is; it is never
-   animated, because a cap that moved is a fact, not a transition to soften. */
-.console-card.coverage .console-slider b {
-  position: absolute;
-  top: 0;
-  min-width: 34px;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  padding: 0 6px;
-  background: var(--nav);
-  color: var(--page);
+.console-range-input::-moz-range-track {
+  height: 6px;
+  background: var(--raised);
+  border: 1px solid var(--line);
   border-radius: 3px;
+}
+.console-range-input::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  background: var(--nav);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+}
+.console-range-input::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  background: var(--nav);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+}
+.console-range-input:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.console-range-value {
+  flex: 0 0 auto;
+  min-width: 150px;
   font-family: var(--mono);
   font-size: 12px;
-  font-weight: 600;
-  cursor: grabbing;
+  color: var(--ink);
+  white-space: nowrap;
 }
 
 /* ---- layout ----------------------------------------------------------------- */
@@ -1132,6 +1161,86 @@ body {
 .console-card.trends .console-card polyline[data-tone="bad"] { stroke: var(--danger); }
 .console-card.trends .console-card circle[data-tone="bad"] { fill: var(--danger); }
 
+/* ---- printed tokens -------------------------------------------------------- */
+
+/* A token is a fact to paste, not one to read off a stream: an address this page prints
+   carries the page's own token, so the address itself is drawn blurred — a frame of this
+   page cannot hand the whole URL to a viewer — while the words that name it stay sharp,
+   because a player still has to know which address they are holding. Each address comes
+   with a field whose press puts the real characters on the clipboard, so nothing here is
+   lost, only hidden. The field is blurred too: its value is there to be selected and
+   copied, never to be read off the page. The blur therefore sits on the address and the
+   field, never on the row — a filter cannot be undone by a child, which is why `b` in a
+   blurred box would stay blurred. Colours and tones belong to the card that prints them;
+   only the blur, the shape and the field are named here. */
+
+/* The row: the words, then the address, then the field it presses. */
+.console-card .token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+}
+
+.console-card .token-row b { flex: none; }
+
+/* Both blurred parts: the address as it is shown, and the field that copies it. */
+.console-card .censor {
+  filter: blur(2.2px);
+  text-shadow: 0.4px 0 rgba(0, 0, 0, 0.35);
+  letter-spacing: 0.4px;
+}
+
+/* The address is set in the same mono the card's own boxes use, and it keeps its full
+   length: a row that runs past the card is the card's own horizontal scrollbar, the
+   same answer the links card already gives a long address. */
+.console-card .censor[data-address] {
+  flex: 0 0 auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre;
+}
+
+/* The field is a control, so it has a shape of its own and shrinks on a narrow card
+   rather than pushing the page out. Its value is the whole address, blurred. */
+.console-card .censor[data-copy] {
+  flex: 0 1 150px;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-faint);
+  border: 1px solid rgba(var(--edge-rgb), 0.8);
+  border-radius: 5px;
+  background: rgba(var(--fill-rgb), 0.7);
+  padding: 2px 6px;
+  cursor: pointer;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+
+/* A press or a tab stops at the field, and the outline is what says so. */
+.console-card .censor:focus,
+.console-card .censor:focus-visible {
+  outline: 1px solid var(--nav);
+  outline-offset: 2px;
+}
+
+/* Pressing anywhere in the blurred words or the field brings them back into focus —
+   the same look the swatch boxes give a hover, and it says which address is being held. */
+.console-card .censor:hover {
+  filter: blur(0.9px);
+}
+
+/* No token in `.env`: there is nothing to hand over, and the field says so in its own
+   shape rather than pretending an empty press copied something. */
+.console-card .censor:disabled {
+  border-style: dashed;
+  background: rgba(var(--fill-rgb), 0.4);
+  cursor: default;
+}
+
 /* ---- links ------------------------------------------------------------------ */
 
 /* A URL with a token in it is longer than a card, so the box wraps and scrolls rather than clipping
@@ -1305,3 +1414,36 @@ body {
 }
 
 .theme-card button:hover { color: var(--ink); border-color: var(--nav); }
+
+/* The page addresses are clickable, so they read as links rather than as words: the anchor's own
+   text is the whole address, never a shortened stand-in for it. Unlike the picker's lists this one
+   gives up `min-width: max-content` and wraps instead, because the thing a player aims at is the
+   link itself and its tail is as important as its head — a half of a token-bearing address hidden
+   behind a thumb is not something to click. */
+.console-card.pages ul { min-width: 0; }
+.console-card.pages li { white-space: normal; }
+
+/* A row is the page's address and the field that copies it, side by side: the anchor shrinks only
+   as far as its own text, because `overflow-wrap: anywhere` makes its min-content the whole address,
+   and the field keeps its own width — so a press is never looking for a sliver of a squeezed box.
+   `flex: 0 1 auto` is the one form that means this: a bare `flex: 0 0` would set a zero basis and
+   collapse the field to its borders. */
+.console-card.pages li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.console-card.pages li > a { flex: 0 1 auto; min-width: 0; }
+.console-card.pages li > input { flex: 0 0 auto; }
+
+.console-card.pages a {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--nav);
+  text-decoration: none;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* A visited address is the one the app already opened, and the card says so elsewhere: the colour
+   keeps meaning which address reaches which page, not which one was followed. */
+.console-card.pages a:visited { color: var(--nav); }
+.console-card.pages a:hover { color: var(--ink); }
+
+.console-card.pages .page-word { color: var(--ink-dim); }

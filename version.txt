@@ -1,4 +1,10 @@
 # The newest published version of this app, and where to get it.
 #
-version = 1.0.0
-url = https://github.com/troubleNZ/StarCitizen-Telemetry-OBS_Overlay/releases
+# This file lives with the code, never in `.env` — `.env` is the one thing a player keeps when
+# they update, and an old version number in it would make the check lie. Whoever publishes a
+# build edits the two lines below; the app never writes this file and never fetches the address,
+# it only hands it over. A missing or unreadable file is not an error: the console says the
+# check is off rather than inventing a number.
+
+version = 1.1.0
+url = https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases

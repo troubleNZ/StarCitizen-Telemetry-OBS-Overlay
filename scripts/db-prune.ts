@@ -12,26 +12,17 @@
 // BEFORE anything is deleted, and the second is the one that actually prunes. One login could not
 // answer "how much did that delete" without deleting it first.
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { createLogger, registerSecret } from '../src/logger.ts';
-import { readConfig, type AppConfig } from '../src/config.ts';
+import { readConfig } from '../src/config.ts';
 import { readCatalogue, type Catalogue } from '../src/catalogue.ts';
 import { readSchema, type SchemaModel } from '../src/schema.ts';
-import { DbWriter, dbColumns, type DbOptions } from '../src/db.ts';
+import { DbWriter, dbOptions as optionsFor, type DbOptions } from '../src/db.ts';
 
 const log = createLogger('prune');
 
-function options(config: AppConfig, pruneDays: number): DbOptions {
-  return {
-    host: config.dbHost,
-    port: config.dbPort,
-    name: config.dbName,
-    user: config.dbUser,
-    password: config.dbPassword,
-    sampleMs: config.dbSampleMs,
-    pruneDays,
-  };
+function options(config: ReturnType<typeof readConfig>, pruneDays: number): DbOptions {
+  return { ...optionsFor(config), pruneDays };
 }
 
 function load(): { catalogue: Catalogue; model: SchemaModel } {
@@ -49,6 +40,20 @@ function countOf(rows: Record<string, unknown>[]): number {
   }
   return -1;
 }
+
+interface PruneTarget {
+  table: string;
+  where: string;
+}
+
+/* Foreign-key-safe deletion order: log children before log_session, then telemetry rows. */
+const TARGETS: PruneTarget[] = [
+  { table: 'log_damage', where: 'at < ?' },
+  { table: 'log_record', where: 'at < ?' },
+  { table: 'log_session', where: 'ended_at IS NOT NULL AND ended_at < ?' },
+  { table: 'snapshot', where: 'ts_ms < ?' },
+  { table: 'event', where: 'ts_ms < ?' },
+];
 
 async function main(): Promise<void> {
   const config = readConfig();
@@ -72,51 +77,57 @@ async function main(): Promise<void> {
     log.info('Retention is off (0 days keeps everything). Nothing to do.');
     return;
   }
-  if (config.dbPassword === '') {
-    log.error('DB_PASSWORD is not set. Run `npm run db-init` once, then paste what it printed into .env.');
+  if (config.dbDriver === 'mariadb' && config.dbUser === '') {
+    log.error('DB_USER is not set. Run `npm run db-init` once, then paste what it printed into .env.');
     process.exitCode = 1;
     return;
   }
 
   const loaded = load();
-  const columns = dbColumns(loaded.catalogue);
   const cutoff = Date.now() - days * 86_400_000;
-  log.info(`Retention window: ${days} days, i.e. everything older than ${new Date(cutoff).toISOString()}`);
+  log.info(`Driver: ${config.dbDriver}; retention window: ${days} days, i.e. everything older than ${new Date(cutoff).toISOString()}`);
 
   // Pass one: read the counts with pruning switched off.
-  const before = new DbWriter(columns, options(config, 0), log.child('before'), loaded.model);
+  const before = new DbWriter(loaded.catalogue, options(config, 0), log.child('before'), loaded.model);
   try {
     await before.open();
   } catch (error) {
-    log.error(`Cannot log in as ${config.dbUser} into ${config.dbName}: ${messageOf(error)}`);
+    log.error(`Cannot open the ${config.dbDriver} database: ${messageOf(error)}`);
     process.exitCode = 1;
     return;
   }
+  if (!before.canWrite) {
+    log.error(`Database schema does not match; nothing pruned. ${before.detail.note}`);
+    if (before.detail.migrate !== null) log.info(`Fix: ${before.detail.migrate}`);
+    await before.close();
+    process.exitCode = 2;
+    return;
+  }
   const counts: Record<string, number> = {};
-  for (const table of ['snapshot', 'event']) {
+  for (const target of TARGETS) {
     try {
-      const rows = await before.queryRows(`SELECT COUNT(*) FROM ${table} WHERE ts_ms < ?`, [cutoff]);
-      counts[table] = countOf(rows);
-      log.info(`${table}: ${counts[table]} rows older than the window`);
+      const rows = await before.queryRows(`SELECT COUNT(*) AS n FROM ${target.table} WHERE ${target.where}`, [cutoff]);
+      counts[target.table] = countOf(rows);
+      log.info(`${target.table}: ${counts[target.table]} rows older than the window`);
     } catch (error) {
-      log.warn(`${table}: unreadable (${messageOf(error)})`);
-      counts[table] = -1;
+      log.warn(`${target.table}: unreadable (${messageOf(error)})`);
+      counts[target.table] = -1;
     }
   }
   await before.close();
 
-  const total = counts.snapshot + counts.event;
+  const total = TARGETS.reduce((sum, target) => sum + Math.max(0, counts[target.table] ?? 0), 0);
   if (total === 0) {
     log.info('Nothing is outside the window — the archive is already inside retention.');
     return;
   }
   if (dryRun) {
-    log.info(`Dry run: ${counts.snapshot} snapshot rows and ${counts.event} event rows would be deleted. Re-run without --dry-run to do it.`);
+    log.info(`Dry run: ${TARGETS.map((target) => `${counts[target.table]} ${target.table}`).join(', ')} would be deleted. Re-run without --dry-run to do it.`);
     return;
   }
 
   // Pass two: the writer that prunes. `open()` runs the same DELETE the app runs on boot.
-  const after = new DbWriter(columns, options(config, days), log.child('after'), loaded.model);
+  const after = new DbWriter(loaded.catalogue, options(config, days), log.child('after'), loaded.model);
   try {
     await after.open();
   } catch (error) {
@@ -124,13 +135,13 @@ async function main(): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  for (const table of ['snapshot', 'event']) {
+  for (const target of TARGETS) {
     try {
-      const rows = await after.queryRows(`SELECT COUNT(*) FROM ${table} WHERE ts_ms < ?`, [cutoff]);
+      const rows = await after.queryRows(`SELECT COUNT(*) AS n FROM ${target.table} WHERE ${target.where}`, [cutoff]);
       const left = countOf(rows);
-      log.info(`${table}: ${left} rows still older than the window (${counts[table] - left} deleted)`);
+      log.info(`${target.table}: ${left} rows still older than the window (${Math.max(0, (counts[target.table] ?? 0) - left)} deleted)`);
     } catch (error) {
-      log.warn(`${table}: unreadable after the pass (${messageOf(error)})`);
+      log.warn(`${target.table}: unreadable after the pass (${messageOf(error)})`);
     }
   }
   await after.close();

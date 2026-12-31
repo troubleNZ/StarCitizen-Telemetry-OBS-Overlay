@@ -25,9 +25,10 @@ import { hullFor, poseFor, projectFit, projectHull } from './ship.ts';
 import { classKey } from './models.ts';
 import type { GameLogInfo } from './game-log.ts';
 import { panelById, panelInputs, panelLabel, panelResolvable } from './panels.ts';
-import { layoutGrid, slotBox } from './layout.ts';
+import { HOTAS_SCALE_DEFAULT, layoutGrid, slotBox } from './layout.ts';
 import { formatReading, annunciatorLamp, NO_DATA } from './format.ts';
-import { DEFAULT_THEME, type Theme } from './theme.ts';
+import { DEFAULT_THEME, THEME_ACCENTS, type Theme } from './theme.ts';
+import { accentEdge, defaultLook, type Look } from './look.ts';
 
 /** The lamp's level in the wall's colour language, so an annunciator reads like every other cell. */
 const LAMP_STATE: Record<string, ReadingState> = {
@@ -128,6 +129,13 @@ export interface PanelRender {
   derived: boolean;
   /** The ship panel's geometry, present only on that panel. */
   ship: ShipDetail | undefined;
+  /**
+   * The display rectangle for a panel whose drawing may be smaller than its reserved slot: the
+   * `sticks` widget draws at `2 * cell * scale`%, centred inside the slot it reserved. Present
+   * only on that panel, so the page paints the server's own rectangle rather than inferring a
+   * size from the slot span.
+   */
+  display?: { x: number; y: number; width: number; height: number };
 }
 
 export interface Wall {
@@ -150,6 +158,14 @@ export interface Wall {
    * is why a colour the player set is on the wall and in the card without either page deciding one.
    */
   theme: Theme;
+  /**
+   * The wall's look — corner radius, border thickness, and how loud the accents read — always
+   * present so the page has numbers to set even when the app was never given any. The panel
+   * borders and the glow are painted from these numbers, never from the page's guesses, and the
+   * accent edges inside `theme` are already derived from the accent colours at `accentStrength`,
+   * which is why one number sets every accent's glow proportionally.
+   */
+  look: Look;
   /**
    * Whether this wall is being fed by the mock replay rather than the game. The overlay keeps its
    * bottom-right corner chip for the mock and hides it on live telemetry, where it is only a label
@@ -176,6 +192,13 @@ export interface WallOptions {
    */
   theme?: Theme;
   /**
+   * The look to paint with — corner radius, border thickness, and accent strength. Optional like
+   * the palette: a caller that gives none gets `defaultLook()`, the stock look the shipped
+   * stylesheet was drawn for, so the wall always carries numbers the page can set and no app has
+   * to know about the layer. The control route's Look card owns the one caller that gives another.
+   */
+  look?: Look;
+  /**
    * What the game's own `game.log` has reported so far, from the live game folder. Optional: an
    * app without a log layer draws no damage marks, which is the honest answer for "the game never
    * said anything was hurt". The marks are never filled from telemetry's damage guesses — those
@@ -194,6 +217,23 @@ export interface WallOptions {
    * until the player turns the Settings toggle on.
    */
   hideShipOnFoot?: boolean;
+}
+
+/**
+ * The palette the wall is painted in: the colours the player set, plus the accent edges derived
+ * from the accents themselves. `THEME_ACCENTS` says which slot's edge answers to which accent and
+ * `accentStrength` is one percentage of that accent's own alpha, so one slider moves every accent
+ * edge together while each keeps its own colour — which is why these entries are never something
+ * the page hard-codes and never a colour the player sets directly. They go in the same map, keyed
+ * `<accent>_edge`, because the page reads one map.
+ */
+export function composePalette(theme: Theme, look: Look): Theme {
+  const palette: Theme = {};
+  for (const name in theme) palette[name] = theme[name];
+  for (const name of THEME_ACCENTS) {
+    palette[`${name}_edge`] = accentEdge(theme[name], look.accentStrength);
+  }
+  return palette;
 }
 
 /**
@@ -227,10 +267,11 @@ export function composeWall(layout: Layout, panels: PanelDef[], catalogue: Catal
        disappears, and a slot whose foot variant is a suit panel is unaffected. */
     if (mode === 'foot' && options.hideShipOnFoot === true && !panel.modes.includes('foot')) continue;
     const box = slotBox(slot, grid);
-    renders.push(renderPanel(panel, box, catalogue, model, snapshot, options));
+    renders.push(renderPanel(panel, box, catalogue, model, snapshot, options, grid.cell, layout.hotasScale ?? HOTAS_SCALE_DEFAULT));
     if (!hasData(panel, catalogue, model, snapshot)) noData.push(panel.id);
   }
 
+  const look = options.look ?? defaultLook();
   const events = snapshot.events;
   return {
     mode: snapshot.mode,
@@ -240,7 +281,12 @@ export function composeWall(layout: Layout, panels: PanelDef[], catalogue: Catal
     flash: events.length > 0,
     event: events.length === 0 ? null : events[events.length - 1].type,
     glow: options.glow,
-    theme: options.theme ?? DEFAULT_THEME,
+    // The palette always travels, plus the accent edges derived from the accents at this look's
+    // strength — the page reads one map and paints exactly what it is given.
+    theme: composePalette(options.theme ?? DEFAULT_THEME, look),
+    // The three numbers the page paints borders, corners and glow from. Always present, like the
+    // palette: an app that was never given a look carries the stock one.
+    look: look,
     mock: options.mock === true,
   };
 }
@@ -268,7 +314,7 @@ function hasData(panel: PanelDef, catalogue: Catalogue, model: SchemaModel, snap
  * rules stay in `fields.toml` (§6.3 says the colours come from the catalogue's `low`/`high` tables,
  * and `formatReading` is where those tables are read).
  */
-function renderPanel(panel: PanelDef, box: { x: number; y: number; width: number; height: number }, catalogue: Catalogue, model: SchemaModel, snapshot: Snapshot, options: WallOptions): PanelRender {
+function renderPanel(panel: PanelDef, box: { x: number; y: number; width: number; height: number }, catalogue: Catalogue, model: SchemaModel, snapshot: Snapshot, options: WallOptions, cell: number, hotasScale: number): PanelRender {
   const derive = panel.derive;
   if (derive !== undefined) {
     if (derive.kind === 'ship-model') return renderShipPanel(panel, box, catalogue, model, snapshot, options);
@@ -278,6 +324,18 @@ function renderPanel(panel: PanelDef, box: { x: number; y: number; width: number
        no-data sentinel only so that anything reading the document without the page still sees
        a cell that means "nothing right now" rather than a blank one. */
     if (derive.kind === 'gamepad') {
+      /* The sticks widget is drawn larger or smaller than the 2x2 base while the slot reserves
+         the whole footprint its scale needs. The server sends both: the slot stays the panel's
+         own box, and `display` is the rectangle the drawing is centred inside. */
+      const side = panel.id === 'sticks' ? 2 * cell * (hotasScale / 100) : 0;
+      const display = panel.id === 'sticks'
+        ? {
+            x: box.x + (box.width - side) / 2,
+            y: box.y + (box.height - side) / 2,
+            width: side,
+            height: side,
+          }
+        : undefined;
       return {
         id: panel.id,
         group: panel.group,
@@ -295,6 +353,7 @@ function renderPanel(panel: PanelDef, box: { x: number; y: number; width: number
         ratio: null,
         lamp: undefined,
         ship: undefined,
+        ...(display === undefined ? {} : { display }),
         derived: true,
       };
     }

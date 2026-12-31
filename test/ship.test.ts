@@ -356,6 +356,8 @@ test('a power group that is off dims its edges and names itself in `dim`, and on
     events: [],
     shipDamageLines: ['<2026-12-25T05:12:01.000Z> [Notice] <OnShipDamage> Hull damage from thruster impact [Team_CoreGameplayFeatures][Ship]'],
     suitDamageLines: [],
+    damage: [],
+    feed: [],
     error: null,
   };
   const marked = shipDetail(withValues(ship, { [POWER_FIELDS[2]]: false }), { [classKey(cls)]: tagged }, hurt);

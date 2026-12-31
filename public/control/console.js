@@ -10,12 +10,13 @@
 
   const root = document.getElementById('console');
   const head = document.getElementById('head');
-  /* The cards live in the tab group's three groups, one visible at a time — `showTab` and
+  /* The cards live in the tab group's four groups, one visible at a time — `showTab` and
      `CARD_TABS` below are what decide which group a card's key belongs to. */
   const grids = {
     overlay: document.getElementById('cards-overlay'),
     settings: document.getElementById('cards-settings'),
     data: document.getElementById('cards-data'),
+    dashboard: document.getElementById('cards-dashboard'),
   };
   /* The map and the panel list share one row inside the Overlay tab; the pair is still a direct
      child of the grid so the tab switch, dismissal and scroll rules keep working on the cards. */
@@ -124,6 +125,75 @@
     return p;
   }
 
+  /* One printed address: a sharp label, the address itself blurred where it is printed, and a
+     field beside it that hands the real characters to the clipboard when pressed. The reason is
+     the player's own — "wherever the tokens and urls are printed, can we censor them with a nice
+     pixelation styling and have a copy to clipboard function tied to each url, so that the user
+     doesnt accidentally leak urls through the stream": an address that carries a token is one of
+     the app's own secrets, and this page is the one thing a broadcasting camera can see. The
+     field holds the address in its value, so what a press copies is whatever characters the field
+     holds. It is a field and not a link, because the field's job is the characters and the page
+     card's anchors are the job of opening. */
+  function printedAddress(label, url) {
+    const row = document.createElement('div');
+    row.setAttribute('class', 'token-row');
+    const title = document.createElement('b');
+    title.textContent = label;
+    row.appendChild(title);
+    const printed = document.createElement('span');
+    printed.setAttribute('class', 'censor');
+    printed.setAttribute('data-address', '');
+    printed.textContent = url === '' ? 'no address — the token is not set' : url;
+    if (url === '') printed.setAttribute('data-tone', 'bad');
+    row.appendChild(printed);
+    if (url === '') return row;
+    const field = document.createElement('input');
+    field.setAttribute('class', 'censor');
+    field.setAttribute('data-copy', 'url');
+    field.setAttribute('title', `Copy ${label} to the clipboard`);
+    field.setAttribute('placeholder', url);
+    field.value = url;
+    field.addEventListener('click', async function () { copyAddress(field.value, label); });
+    row.appendChild(field);
+    return row;
+  }
+
+  /* The press sends the field's own characters to `/api/url`, which answers the address of an
+     app that is not this one with the reason, and writes them to the clipboard. The route only
+     hands back what it was given, so the real characters never reach a log. */
+  async function copyAddress(value, label) {
+    let answer = null;
+    let reason = 'no answer came from the server';
+    try {
+      const response = await fetch(apiPath('url'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ url: value }),
+      });
+      answer = await response.json();
+      if (!answer.ok) reason = answer.error === undefined ? 'the server refused with no reason' : answer.error;
+    } catch (caught) {
+      reason = caught.message;
+    }
+    if (answer === null || !answer.ok) {
+      noteAction(`Copying ${label} found ${reason}`, 'bad');
+      renderActions();
+      return;
+    }
+    const address = typeof answer.url === 'string' ? answer.url : value;
+    try {
+      await navigator.clipboard.writeText(address);
+      noteAction(`${label} copied to the clipboard — ${address.length} characters, and they are not on this page sharp.`, 'ok');
+    } catch (clipboardError) {
+      if (!legacyCopy(address)) {
+        noteAction(`Copying ${label} found the browser would not reach the clipboard — ${clipboardError.message}`, 'bad');
+      } else {
+        noteAction(`${label} copied to the clipboard through the older path.`, 'ok');
+      }
+    }
+    renderActions();
+  }
+
   function cardConnection(status) {
     const c = status.connection;
     const tone = c.state === 'connected' ? 'ok' : c.state === 'off' ? 'dim' : 'bad';
@@ -171,29 +241,91 @@
     return card('Coverage', allowed ? 'nav' : 'danger', body);
   }
 
-  /* The coverage cap: a control the player moves, from 1 % to 100 % of the 1920×1080 frame. It
-     is a slider rather than a typed number because the thing the player is choosing is a size,
-     and the label says what the size does to the wall: the cap is an area, a panel's area is
-     its cells times the cell size squared, so the cap is what decides how many panels fit. At
-     the default 70 px a cell paints 4,900 px², so the recommended 10 % — 207,360 px² — is
-     about 42 cells, which is what the shipped L uses. Moving the slider changes the number the
-     wall measures itself against; it never resizes a wall that is already over it. */
-  function coverageControl(coverage) {
-    const value = Math.round((coverage.cap === undefined ? 0.1 : coverage.cap) * 100);
-    const label = document.createElement('p');
-    label.className = 'console-slider-label';
-    label.textContent = 'Maximum coverage — share of the 1920×1080 frame the wall may paint (10 % ≈ 42 cells at 70 px). It changes the limit only; the current wall stays and is flagged if over.';
-    const track = document.createElement('div');
-    track.className = 'console-slider';
-    track.setAttribute('data-value', String(value));
-    const knob = document.createElement('b');
-    knob.textContent = String(value);
-    knob.style.left = `${((value - 1) / 99) * 100}%`;
-    track.appendChild(knob);
+  /* One native range control shared by the coverage cap, the HOTAS scale, and the look card: a styled
+     `<input type="range">`, its label, and an output that shows the value and what it means.
+     `input` updates only the readout; `change` — pointer release or a keyboard step — sends the
+     commit, so a drag never makes one request per pixel. */
+  function rangeControl(options) {
     const wrap = document.createElement('div');
-    wrap.className = 'console-coverage-control';
+    wrap.className = 'console-range';
+    const label = document.createElement('label');
+    label.className = 'console-range-label';
+    label.textContent = options.label;
+    const line = document.createElement('div');
+    line.className = 'console-range-line';
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.className = 'console-range-input';
+    input.min = String(options.min);
+    input.max = String(options.max);
+    input.step = String(options.step);
+    input.value = String(options.value);
+    input.setAttribute('data-range', options.name);
+    input.setAttribute('aria-label', options.label);
+    const output = document.createElement('output');
+    output.className = 'console-range-value';
+    output.setAttribute('data-range-value', options.name);
+    const render = function (value) {
+      output.textContent = options.format(value);
+      return output;
+    };
+    render(options.value);
+    /* `settled` is the last value the server accepted (or the initial one); a refused commit
+       restores it, not the value the card was first built with. */
+    let settled = options.value;
+    input.addEventListener('input', function () {
+      render(Number(input.value));
+    });
+    input.addEventListener('change', function () {
+      const value = Number(input.value);
+      const previous = settled;
+      const committed = options.commit(value, input, render, previous);
+      if (committed !== undefined && committed !== null && typeof committed.then === 'function') {
+        committed.then(function (ok) {
+          if (ok === true) settled = value;
+        }).catch(function () {});
+      } else if (committed === true) {
+        settled = value;
+      }
+    });
+    line.appendChild(input);
+    line.appendChild(output);
     wrap.appendChild(label);
-    wrap.appendChild(track);
+    wrap.appendChild(line);
+    return wrap;
+  }
+
+  /* The coverage cap: a native range slider between the server's own bounds (sent in the
+     coverage payload, never hard-coded here). It shows the chosen percent and the approximate
+     cell count at the layout's cell size: the cap is an area, a panel's area is its cells times
+     the cell size squared, so the cap decides how many panels fit. Moving it changes the limit
+     only; it never resizes a wall that is already over it. */
+  function coverageControl(coverage) {
+    const min = Number(coverage.minPercent);
+    const max = Number(coverage.maxPercent);
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      return paragraph('The server did not report the coverage cap limits, so the slider is not shown.');
+    }
+    const value = Math.round((coverage.cap === undefined ? Number(coverage.defaultPercent) / 100 : coverage.cap) * 100);
+    const cell = data.layout === null || data.layout === undefined ? 70 : data.layout.cell;
+    const cellsAt = function (percent) {
+      return Math.round((percent / 100) * 1920 * 1080 / (cell * cell));
+    };
+    const wrap = rangeControl({
+      name: 'coverage',
+      min: min,
+      max: max,
+      step: 1,
+      value: value,
+      label: 'Maximum coverage — share of the 1920×1080 frame the wall may paint. It changes the limit only; the current wall stays and is flagged if over.',
+      format: function (percent) {
+        return `${percent} % · about ${cellsAt(percent)} cells at ${cell} px`;
+      },
+      commit: function (percent, input, render, previous) {
+        return applyCoverageCap(percent, previous, input, render);
+      },
+    });
+    wrap.className = 'console-range console-coverage-control';
     return wrap;
   }
 
@@ -212,19 +344,28 @@
 
   function cardDb(db) {
     if (!db.enabled) {
-      return card('Database', 'dim', [block('database off — DB_ENABLED=false', 'dim')]);
+      return card('Database', 'dim', [block(`database off — DB_ENABLED=false (${db.driver === 'sqlite' ? 'SQLite' : 'MariaDB'} is the selected driver)`, 'dim')]);
     }
+    const driver = db.driver === 'sqlite' ? 'SQLite' : 'MariaDB';
     const rows = [
+      ['Driver', driver],
+      ['Schema', db.schemaVersion === null || db.schemaVersion === undefined ? 'not found' : `version ${db.schemaVersion}`, db.ok ? 'ok' : 'bad'],
       ['Table', db.ok ? 'columns match' : 'drift', db.ok ? 'ok' : 'bad'],
       ['Rows written', String(db.rowsWritten), db.rowsWritten > 0 ? 'ok' : 'warn'],
+      ['Log rows written', String(db.logRowsWritten === undefined ? 0 : db.logRowsWritten), db.logRowsWritten > 0 ? 'ok' : 'dim'],
       ['Note', db.note],
     ];
+    if (db.logError !== null && db.logError !== undefined && db.logError !== '') {
+      rows.push(['Log projection', db.logError, 'bad']);
+    }
     const body = [pairList(rows)];
     if (!db.ok) {
       body.push(list(db.missing, 'bad'));
-      body.push(block(`fix: deploy/db-migrate.sql then deploy/db-migrate-<n>.sql — writes are disabled, the overlay still works`, 'bad'));
+      body.push(block(`fix: ${db.migrate === null ? 'run `npm run db-init`' : db.migrate} — writes are disabled, the overlay still works`, 'bad'));
+    } else if (db.logError !== null && db.logError !== undefined && db.logError !== '') {
+      body.push(block('The game-log archive file is safe; the next boot backfill retries the projection from it.', 'warn'));
     }
-    return card('Database', db.ok ? 'life' : 'danger', body);
+    return card('Database', db.ok && (db.logError === null || db.logError === undefined) ? 'life' : 'danger', body);
   }
 
   function cardModels(models) {
@@ -629,6 +770,18 @@
     }
   }
 
+  /* A sticks panel adopts the layout's current scale footprint when the editor adds it; every
+     other panel keeps the catalogue's own span. */
+  function panelSpan(panel) {
+    if (panel.id === 'sticks') {
+      const layout = editor.layout === null ? data.layout : editor.layout;
+      const scale = layout !== null && layout !== undefined && layout.hotasScale !== undefined ? layout.hotasScale : 100;
+      const side = Math.ceil((2 * scale) / 100);
+      return [side, side];
+    }
+    return panel.span.slice();
+  }
+
   /** Keep a slot's top-left on the grid so a pointer at the edge cannot hang it off the frame. */
   function clampCell(col, row, span) {
     return {
@@ -656,12 +809,13 @@
     const origin = fromZone === 'available' || fromZone === 'used' || fromZone === 'map'
       ? fromZone
       : existing !== null ? 'used' : 'available';
+    const wantedSpan = panelSpan(panel);
     let slot = null;
     if (existing !== null) {
       slot = { col: existing.col, row: existing.row, span: existing.span.slice(), variants: { ship: existing.variants.ship, foot: existing.variants.foot } };
     } else if (at !== null) {
-      const spot = clampCell(at.col, at.row, panel.span);
-      slot = { col: spot.col, row: spot.row, span: panel.span.slice(), variants: { ship: id, foot: id } };
+      const spot = clampCell(at.col, at.row, wantedSpan);
+      slot = { col: spot.col, row: spot.row, span: wantedSpan.slice(), variants: { ship: id, foot: id } };
     }
     editor.drag = {
       id: id,
@@ -730,8 +884,9 @@
       }
       if (slot === null) {
         const panel = editor.panels[drag.id];
-        const spot = clampCell(at.col, at.row, panel.span);
-        const next = { col: spot.col, row: spot.row, span: panel.span.slice(), variants: { ship: drag.id, foot: drag.id } };
+        const span = panelSpan(panel);
+        const spot = clampCell(at.col, at.row, span);
+        const next = { col: spot.col, row: spot.row, span: span.slice(), variants: { ship: drag.id, foot: drag.id } };
         drag.slot = next;
         drag.anchor = { col: spot.col, row: spot.row };
         drag.origin = { x: clientX, y: clientY };
@@ -952,7 +1107,8 @@
       paintEditorCards();
       return;
     }
-    const spot = spiralSpot(editor.grid, editor.layout.slots, panel.span);
+    const span = panelSpan(panel);
+    const spot = spiralSpot(editor.grid, editor.layout.slots, span);
     if (spot === null) {
       editor.flash = true;
       noteAction(`No free cell left on the ${editor.grid.cols}x${editor.grid.rows} grid for ${panelName(panel)}.`, 'bad');
@@ -960,7 +1116,7 @@
       renderActions();
       return;
     }
-    editor.layout.slots.push({ col: spot.col, row: spot.row, span: panel.span.slice(), variants: { ship: id, foot: id } });
+    editor.layout.slots.push({ col: spot.col, row: spot.row, span: span.slice(), variants: { ship: id, foot: id } });
     editor.layout.preset = 'custom';
     const after = JSON.stringify(editor.layout);
     if (await saveLayout(after, before)) {
@@ -994,6 +1150,19 @@
     editor.bound = JSON.stringify(answer.layout);
     editor.flash = false;
     if (answer.coverage !== null && answer.coverage !== undefined) data.status.coverage = answer.coverage;
+    /* Keep the Stick inputs card's HOTAS slider in step with the layout now on the wall — a
+       loaded wall carries its own scale, and undo can put an older one back — without rebuilding
+       the card (and its framed reader) on every edit. */
+    const hotasSlider = document.querySelector('input[data-range="hotas-scale"]');
+    if (hotasSlider !== null) {
+      const scale = answer.layout !== null && answer.layout !== undefined && answer.layout.hotasScale !== undefined ? answer.layout.hotasScale : 100;
+      hotasSlider.value = String(scale);
+      const out = document.querySelector('output[data-range-value="hotas-scale"]');
+      if (out !== null) {
+        const side = Math.ceil((2 * scale) / 100);
+        out.textContent = `${scale} % · reserves ${side}×${side} cells`;
+      }
+    }
     actionNotes.length = 0;
   }
 
@@ -1089,8 +1258,9 @@
     if (answer !== null && answer.ok === true) {
       if (answer.names !== null && answer.names !== undefined) data.saved = answer.names;
       const file = answer.file !== undefined ? answer.file : `data/layouts/${answer.name}.json`;
-      const url = answer.overlayUrl !== undefined ? answer.overlayUrl : layoutOverlayUrl(answer.name);
-      noteAction(`Saved ${answer.name} to ${file}. Overlay URL: ${url}`, 'ok');
+      /* The saved wall's address carries the overlay token, and this note is plain text the page
+         prints sharp — so it points at the rows that hold the address instead of naming it. */
+      noteAction(`Saved ${answer.name} to ${file} — its address is a blurred row on the OBS card, and pressing that row's field copies it.`, 'ok');
       renderActions();
       if (data.links !== null) swapCard('links');
       paintEditorCards();
@@ -1881,8 +2051,28 @@
          stick would be the card contradicting the wall. */
       ['Sticks named by hand', pairs === '' ? 'none — the pairs the role table knows' : pairs, pairs === '' ? 'dim' : 'ok'],
     ];
+    const layoutNow = editor.layout === null ? data.layout : editor.layout;
+    const scaleNow = layoutNow !== null && layoutNow !== undefined && layoutNow.hotasScale !== undefined ? layoutNow.hotasScale : 100;
+    const sideFor = function (percent) {
+      return Math.ceil((2 * percent) / 100);
+    };
+    const hotasRange = rangeControl({
+      name: 'hotas-scale',
+      min: 100,
+      max: 200,
+      step: 5,
+      value: scaleNow,
+      label: 'Wall sticks widget size — how large a sticks cell draws on the wall (100–200 %, step 5). The slot reserves the cells the size needs; /hotas is unchanged. It changes the wall only.',
+      format: function (percent) {
+        return `${percent} % · reserves ${sideFor(percent)}×${sideFor(percent)} cells`;
+      },
+      commit: function (percent, input, render, previous) {
+        return applyHotasScale(percent, previous, input, render);
+      },
+    });
     return card('Stick inputs', 'nav', [
       paragraph('Controllers this browser sees (Gamepad API; telemetry has no stick axes). The list shows each axis and its current role; unmapped axes can be named in a box below.'),
+      hotasRange,
       deviceHost,
       paragraph('Each box is one role. Type a raw index (`7`), another device\'s (`2/7`), a button (`b4` or `2/b4`), and add `+rev` to flip, `+end` for a lever resting at one end (0…100), or `+mid` for centre. Blank or `-` keeps the grey default.'),
       block([
@@ -1961,13 +2151,11 @@
     for (const name of data.saved) {
       lines.push([`Saved wall (${name})`, layoutOverlayUrl(name, links) + wallSuffix]);
     }
-    const body = [block(lines.map((pair) => pair[1]).join('\n'))];
-    body.push(pairList(lines));
-    for (const pair of lines) {
-      body.push(button(`copy ${pair[0]}`, function () {
-        copyLink(pair[1], pair[0]);
-      }));
-    }
+    /* Every address this card hands out carries a token, so none of it is printed sharp: each line
+       is a row with a sharp label, the address blurred, and a field that copies that one address.
+       A player's stream sees the rows and reads nothing. */
+    const body = [];
+    for (const pair of lines) body.push(printedAddress(pair[0], pair[1]));
     if (copyNote !== null && Date.now() - copyNote.at < 20000) body.push(block(copyNote.text, copyNote.tone));
     body.push(block('Saved walls: data/layouts/<name>.json. A saved-wall URL carries &layout=<name>, pinning it in OBS.'));
     body.push(block('OBS custom CSS for the transparency:\nbody { background: transparent; margin: 0; overflow: hidden; }'));
@@ -2017,6 +2205,117 @@
     return ok;
   }
 
+  /* The launch choice — ask: "there could be options to open browser on launch". Like the mock
+     and the on-foot switch, `.env` only seeds it and this is where the player moves it; the
+     reason the answer says "the next launch" is that this session's browser was already asked
+     for at start-up, and a press opens or closes nothing. The mode rows and the buttons share
+     one table, so the card cannot offer a choice the app would read as something else — the
+     words are `src/browser.ts`'s `modeWords`, spelled here so no page needs the server's. */
+  async function openPages(mode) {
+    const response = await fetch(apiPath('open-pages'), {
+      method: 'PUT',
+      headers: {'content-type': 'application/json', authorization: `Bearer ${token}`},
+      body: JSON.stringify({pages: mode}),
+    });
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch {
+      answer = null;
+    }
+    if (answer !== null && answer.ok === true) {
+      noteAction(answer.note === undefined ? 'The launch choice moved.' : String(answer.note), 'ok');
+      await refreshStatus();
+      paint(['openpages']);
+      return;
+    }
+    const reason = answer !== null && answer.error !== undefined ? String(answer.error) : `http ${response.status}`;
+    noteAction(`The launch choice was not moved: ${reason}`, 'bad');
+    renderActions();
+  }
+
+  /* What this app did with this machine's browser at start-up, the switch deciding what the next
+     launch will ask it for, and the addresses to open by hand now. The boot log printed the same
+     sentence, but a player who runs the app with `LOG_LEVEL=error` never sees it — and the whole
+     point of the launch is that a player should not have to type an address into a browser, so
+     the fact has to be on the page. The refusal is a fact too: a page with no token in `.env`
+     was never opened, and the app's own words name the file to change first. Nothing here is a
+     second answer: `status.launch` is the app's LaunchDetail — the mode and the answer together,
+     so the option rows and the result rows cannot disagree — and the clickable addresses are the
+     ones `links` already carries: this card reports the launch, the OBS card hands out addresses
+     to paste elsewhere. The addresses it opened carried their own page token, which is why there
+     is no "asked for" row: a tokened address is one of the rows below, blurred like every other,
+     never a pair printed sharp. */
+  const LAUNCH_OFFERS = [
+    {mode: 'both', words: 'both pages', label: 'open both pages at launch'},
+    {mode: 'control', words: 'the console only', label: 'open the console only at launch'},
+    {mode: 'overlay', words: 'the wall only', label: 'open the wall only at launch'},
+    {mode: 'none', words: 'neither page', label: 'open neither page at launch'},
+  ];
+  function cardPages(links, launch) {
+    const detail = typeof launch === 'object' && typeof launch.mode === 'string' ? launch : null;
+    const answer = detail === null || typeof detail.answer !== 'object' ? null : detail.answer;
+    const opened = answer === null || answer.opened === undefined ? [] : answer.opened;
+    const started = answer !== null && answer.started === true;
+    const rows = [];
+    if (detail === null) {
+      rows.push(['The app said', 'this status carried no launch answer', 'bad']);
+    } else {
+      rows.push(['Opened at start', started ? `${opened.length} page(s)` : 'nothing', started ? 'ok' : 'warn']);
+      rows.push(['Through', answer === null || answer.program === undefined || answer.program === '' ? 'no program was chosen' : answer.program, 'dim']);
+    }
+    const body = [
+      paragraph(
+        'What this app did with a browser the moment it was listening, and which pages the next launch will ask it for. The addresses carry the token of each page from `.env` — a token travels inside the address, never as a second argument. This session keeps its pages as they are: a press changes the next launch only.'
+      ),
+      answer === null ? undefined : block(answer.note, started ? 'ok' : 'warn'),
+      pairList(rows),
+    ].filter(function (part) { return part !== undefined; });
+    if (detail !== null) {
+      const offers = [];
+      for (const offer of LAUNCH_OFFERS) {
+        offers.push([`At launch — ${offer.words}`, offer.mode === detail.mode ? 'what the next launch does now' : 'press its button', offer.mode === detail.mode ? 'ok' : 'dim']);
+      }
+      body.push(pairList(offers));
+      for (const offer of LAUNCH_OFFERS) {
+        if (offer.mode === detail.mode) continue;
+        body.push(button(offer.label, function () {
+          void openPages(offer.mode);
+        }));
+      }
+    }
+    const pageList = document.createElement('ul');
+    for (const page of [['Console — this page', links.console], ['The wall', links.overlay]]) {
+      if (!page[1]) continue;
+      const line = document.createElement('li');
+      const word = document.createElement('span');
+      word.className = 'page-word';
+      word.textContent = `${page[0]} ·`;
+      line.appendChild(word);
+      const anchor = document.createElement('a');
+      anchor.href = page[1];
+      anchor.target = '_blank';
+      anchor.rel = 'noopener';
+      anchor.setAttribute('class', 'censor');
+      anchor.textContent = page[1];
+      line.appendChild(anchor);
+      /* The address is on the page blurred, so the characters come from the row's own field —
+         the same press shape as every other printed address here. */
+      const field = document.createElement('input');
+      field.setAttribute('class', 'censor');
+      field.setAttribute('data-copy', 'url');
+      field.setAttribute('title', `Copy ${page[0]} address to the clipboard`);
+      field.setAttribute('placeholder', page[1]);
+      field.value = page[1];
+      field.addEventListener('click', async function () { copyAddress(field.value, page[0]); });
+      line.appendChild(field);
+      pageList.appendChild(line);
+    }
+    if (pageList.hasChildNodes()) body.push(pageList);
+    body.push(block('Both addresses belong to this app: opening one is the same as the address the app handed its browser. Both are printed blurred, and each row has a field beside it: press the field and the address is on the clipboard. `OPEN_PAGES` in `.env` is where the next-launch choice starts — both, control, overlay or none — and `BROWSER_OPENER` is the program the app asks instead of the launcher of this machine; both are .env keys, and neither one is a token.'));
+    return card('Open in browser', detail !== null && detail.mode !== 'none' ? 'nav' : 'dim', body, 'pages');
+  }
+
   /* The `user.cfg` lines the player must have set (§9), printed verbatim. The passphrase is
      never one of them, and never printed. */
   function cardUserCfg(lines) {
@@ -2037,10 +2336,313 @@
     return card('Events', 'nav', [listToned(lines)]);
   }
 
-  /* The game's own log: the live folder, and what the game said happened. The marks on the
-     holograms come from here and nowhere else, so this card is where the player checks that
-     the game actually reported damage. Nothing is ever guessed: on Windows the registry
-     answers for the folder, on every other machine only the player's typing can. */
+  /* A row's own time. A session runs past midnight, so the day is part of the answer; the month
+     only says which day, so a row stays readable at the size the page draws a list at. */
+  function clockOf(at) {
+    if (!Number.isFinite(Number(at)) || Number(at) <= 0) return 'no time';
+    const when = new Date(Number(at));
+    return `${when.toLocaleDateString(undefined, { month: 'short', day: '2-digit' })} ${when.toLocaleTimeString()}`;
+  }
+
+  /* The words the Dashboard prints for each record the log layer reports. The codes are
+     `src/game-log.ts`'s `FEED_KINDS`, one code each, so this card and the model cannot drift
+     apart; a code this table does not know prints its own name rather than nothing. The tone is
+     the one the rest of the page uses — bad for a failure, ok for a success, dim for a fact. */
+  const FEED_WORDS = {
+    contract: ['contract accepted', 'ok'],
+    'contract-changed': ['contract changed', 'dim'],
+    'mission-start': ['mission started', 'ok'],
+    'mission-ended': ['mission ended', 'ok'],
+    'objective-new': ['objective set', 'dim'],
+    'objective-upserted': ['objective seen', 'dim'],
+    'objective-complete': ['objective complete', 'ok'],
+    'objective-failed': ['objective failed', 'bad'],
+    'objective-updated': ['objective updated', 'dim'],
+    'phase-notice': ['mission phase', 'dim'],
+    'notice-zone': ['zone', 'dim'],
+    'notice-channel': ['channel', 'dim'],
+    'notice-reward': ['reward', 'ok'],
+    medical: ['medical bay', 'dim'],
+    'ship-destroyed': ['ship destroyed', 'bad'],
+    'respawn-scheduled': ['respawn scheduled', 'ok'],
+    'respawn-done': ['respawn done', 'ok'],
+  };
+
+  /* The newest rows the card prints. The list is the game's own records rather than a summary,
+     so the room is the card's and the page scrolls it; this bound only keeps a log that never
+     stops writing from growing the card past what one session read. */
+  const MAX_FEED_ROWS = 60;
+
+  /* What happened, and where. One card reads the one feed the log layer built — the mission,
+     objective, contract, reward and zone records and the medical, destroyed-ship and respawn
+     records the game's own log carries, merged with the telemetry events by time, oldest first —
+     so a player can read their own session in order.
+     Every row names which source it came from, because a log line is the game's own record while
+     a telemetry event is the stream's, and the wording of either is quoted rather than rewritten.
+     The rows are spans, not sentences joined by a separator: the time, the source, what happened
+     and the game's own words are three different things a reader uses separately. */
+  /* The Dashboard's session selector state. `null` means "pick a default": the live reading
+     when there is one, else the newest archived session. A real id (or 'live') is the player's
+     own choice and survives a refresh. */
+  let selectedLogSession = null;
+
+  function liveLogReading(log) {
+    return log !== null && log !== undefined && log.file !== null && log.file !== undefined;
+  }
+
+  function archivedSessions() {
+    const history = data.logHistory;
+    return history !== null && history !== undefined && Array.isArray(history.sessions) ? history.sessions : [];
+  }
+
+  function resolveFeedSelection() {
+    const log = data.status === null ? null : data.status.log;
+    const live = liveLogReading(log);
+    const sessions = archivedSessions();
+    const known = function (id) { return sessions.some(function (session) { return session.id === id; }); };
+    if (selectedLogSession === 'live') return 'live';
+    if (selectedLogSession !== null && known(selectedLogSession)) return selectedLogSession;
+    if (live) return 'live';
+    if (sessions.length > 0) return sessions[0].id;
+    return 'live';
+  }
+
+  function sessionCountWord(count) {
+    return `${count} record${count === 1 ? '' : 's'}`;
+  }
+
+  async function selectLogSession(id) {
+    selectedLogSession = id;
+    if (id !== 'live') {
+      const answer = await grab(`log-history?session=${encodeURIComponent(id)}`);
+      if (answer !== null) data.logHistory = answer;
+    }
+    paint(['feed']);
+  }
+
+  /* The session picker on the Dashboard card: "This session" reads the live status the page
+     already has, and each archived session is a local start time plus its record count. The
+     option list is built from server answers only — no timer and no second socket. */
+  function feedSessionSelect(log, selected) {
+    const sessions = archivedSessions();
+    const select = document.createElement('select');
+    select.setAttribute('data-field', 'log-session');
+    select.className = 'feed-session';
+    select.setAttribute('aria-label', 'Game-log session');
+    const live = liveLogReading(log);
+    const liveSession = live && log.sessionId !== null && log.sessionId !== undefined
+      ? sessions.find(function (session) { return session.id === log.sessionId; })
+      : undefined;
+    const liveCount = liveSession !== undefined
+      ? liveSession.totalRecords
+      : ((log !== null && log !== undefined && Array.isArray(log.feed) ? log.feed.length : 0)
+        + (live ? (Array.isArray(log.damage) ? log.damage.length : 0) : 0));
+    const liveStart = liveSession !== undefined ? clockOf(liveSession.startedAt) : 'live reading';
+    const liveOption = document.createElement('option');
+    liveOption.value = 'live';
+    liveOption.textContent = live
+      ? `This session · ${liveStart} · ${sessionCountWord(liveCount)}`
+      : 'This session · no live reading';
+    if (selected === 'live') liveOption.selected = true;
+    select.appendChild(liveOption);
+    for (const session of sessions) {
+      const option = document.createElement('option');
+      option.value = session.id;
+      const branch = session.branch === undefined || session.branch === '' ? '' : ` · ${session.branch}`;
+      option.textContent = `${clockOf(session.startedAt)}${branch} · ${sessionCountWord(session.totalRecords)}`;
+      if (selected === session.id) option.selected = true;
+      select.appendChild(option);
+    }
+    select.addEventListener('change', function () {
+      void selectLogSession(select.value);
+    });
+    return select;
+  }
+
+  /* The words the Dashboard prints for one archived record. Feed records use `FEED_WORDS`;
+     structured damage marks keep their verbatim line and the ship/suit distinction. */
+  function archivedEntries(history) {
+    const entries = [];
+    const records = history === null || history === undefined || !Array.isArray(history.records) ? [] : history.records;
+    for (const record of records) {
+      if (record.type === 'damage') {
+        entries.push({
+          at: Number(record.at),
+          source: 'log',
+          what: `damage · ${record.who === 'suit' ? 'suit' : 'ship'}`,
+          text: String(record.line === undefined ? '' : record.line),
+          tone: 'bad',
+          damage: true,
+        });
+        continue;
+      }
+      const kind = String(record.kind);
+      const named = FEED_WORDS[kind] === undefined ? [kind, 'dim'] : FEED_WORDS[kind];
+      const label = record.label === undefined || record.label === '' ? '' : String(record.label);
+      const text = record.text === undefined || record.text === '' ? '' : String(record.text);
+      entries.push({
+        at: Number(record.at),
+        source: 'log',
+        what: label === '' ? named[0] : `${named[0]} · ${label}`,
+        text,
+        tone: named[1],
+        kind,
+        damage: false,
+      });
+    }
+    return entries;
+  }
+
+  /* What happened, and where. "This session" reads the live log feed merged with the telemetry
+     events by time, exactly as before. An archived session reads the persisted records only —
+     telemetry stream events are never archived, and the card says so. Both views keep the same
+     60-row cap and counters per selected session. */
+  function cardFeed(log, events) {
+    const live = liveLogReading(log);
+    const selected = resolveFeedSelection();
+    const sessions = archivedSessions();
+    const history = data.logHistory;
+    const archived = selected !== 'live';
+    const liveRecords = log === null || log === undefined || !Array.isArray(log.feed) ? [] : log.feed;
+    const archivedList = archived && history !== null && history !== undefined && history.selected === selected
+      ? archivedEntries(history)
+      : [];
+    const entries = archived ? archivedList.slice() : [];
+    let missions = 0;
+    let rewards = 0;
+    let ships = 0;
+    let respawns = 0;
+    let damageMarks = 0;
+
+    if (!archived) {
+      for (let i = 0; i < liveRecords.length; i += 1) {
+        const record = liveRecords[i];
+        const kind = String(record.kind);
+        const named = FEED_WORDS[kind] === undefined ? [kind, 'dim'] : FEED_WORDS[kind];
+        const label = record.label === undefined || record.label === '' ? '' : String(record.label);
+        const text = record.text === undefined || record.text === '' ? '' : String(record.text);
+        if (kind === 'contract' || kind === 'mission-start' || kind === 'mission-ended') missions += 1;
+        if (kind === 'notice-reward') rewards += 1;
+        if (kind === 'ship-destroyed') ships += 1;
+        if (kind === 'respawn-done') respawns += 1;
+        entries.push({
+          at: Number(record.at),
+          source: 'log',
+          what: label === '' ? named[0] : `${named[0]} · ${label}`,
+          text,
+          tone: named[1],
+        });
+      }
+      for (let i = 0; i < events.length; i += 1) {
+        const event = events[i];
+        const type = String(event.type);
+        entries.push({
+          at: Number(event.at),
+          source: 'stream',
+          what: 'telemetry event',
+          text: event.detail === undefined || event.detail === '' ? type : `${type} — ${String(event.detail)}`,
+          tone: type.includes('DEAD') || type.includes('KILL') ? 'bad' : 'dim',
+        });
+      }
+    } else {
+      for (const entry of archivedList) {
+        if (entry.damage) {
+          damageMarks += 1;
+          continue;
+        }
+        const kind = entry.kind;
+        if (kind === 'contract' || kind === 'mission-start' || kind === 'mission-ended') missions += 1;
+        if (kind === 'notice-reward') rewards += 1;
+        if (kind === 'ship-destroyed') ships += 1;
+        if (kind === 'respawn-done') respawns += 1;
+      }
+    }
+
+    const selectedSession = archived ? sessions.find(function (session) { return session.id === selected; }) : null;
+    const streamCount = archived ? 0 : events.length;
+    const logCount = archived ? archivedList.length : liveRecords.length;
+    const select = feedSessionSelect(log, selected);
+
+    const selectorRow = document.createElement('div');
+    selectorRow.className = 'feed-session-row';
+    const selectorLabel = document.createElement('b');
+    selectorLabel.textContent = 'Session';
+    selectorRow.appendChild(selectorLabel);
+    selectorRow.appendChild(select);
+
+    const intro = archived
+      ? paragraph('Archived session: parsed mission and damage records only. Telemetry stream events are not archived, so this view never mixes in the live stream.')
+      : paragraph('The game\'s own records of the session, oldest first: accepted contracts, the missions and objectives under them, what the game showed in your HUD, the medical and destroyed-ship and respawn lines the game logged, and the telemetry events merged in by time. Each row names which source it came from.');
+
+    const readingText = archived
+      ? (selectedSession === null ? 'archived session' : `archive · ${selectedSession.branch === undefined || selectedSession.branch === '' ? 'unknown branch' : selectedSession.branch}`)
+      : (log === null || log === undefined || log.file === null || log.file === undefined ? 'no game log named' : String(log.file));
+    const readingTone = archived ? 'dim' : (log === null || log === undefined || log.file === null || log.file === undefined ? 'warn' : 'ok');
+    const rows = [];
+    if (!archived && entries.length === 0) {
+      rows.push(block(
+        'Nothing has been accepted, started, completed or ended in the log this app reads, and no telemetry event has come. The log says what the game recorded — including nothing at all about the player — rather than what a guess would have said.',
+        'dim'
+      ));
+    } else if (archived && entries.length === 0) {
+      rows.push(block('This archived session has no mission or damage records yet.', 'dim'));
+    }
+
+    entries.sort(function (left, right) { return left.at - right.at; });
+    const shown = entries.slice(entries.length > MAX_FEED_ROWS ? entries.length - MAX_FEED_ROWS : 0);
+    const listBox = document.createElement('ul');
+    for (let i = 0; i < shown.length; i += 1) {
+      const entry = shown[i];
+      const li = document.createElement('li');
+      const when = document.createElement('span');
+      when.className = 'feed-when';
+      when.textContent = clockOf(entry.at);
+      li.appendChild(when);
+      const source = document.createElement('span');
+      source.className = 'feed-source';
+      source.textContent = entry.source;
+      source.setAttribute('data-tone', 'dim');
+      li.appendChild(source);
+      const what = document.createElement('span');
+      what.className = 'feed-what';
+      what.textContent = entry.what;
+      if (entry.tone !== 'dim') what.setAttribute('data-tone', entry.tone);
+      li.appendChild(what);
+      if (entry.text !== '') {
+        const more = document.createElement('span');
+        more.className = 'feed-text';
+        more.textContent = entry.text;
+        more.setAttribute('data-tone', entry.tone !== 'dim' ? entry.tone : 'ok');
+        li.appendChild(more);
+      }
+      listBox.appendChild(li);
+    }
+
+    const counters = [
+      ['Reading', readingText, readingTone],
+      ['Rows shown', `${shown.length} of ${entries.length}`, 'dim'],
+      ['From the game log', `${logCount}`, logCount > 0 ? 'ok' : 'dim'],
+      ['From the stream', `${streamCount}`, streamCount > 0 ? 'ok' : 'dim'],
+      ['Missions named', `${missions}`, missions > 0 ? 'ok' : 'dim'],
+      ['Rewards named', `${rewards}`, rewards > 0 ? 'ok' : 'dim'],
+      ['Ships destroyed', `${ships}`, ships > 0 ? 'bad' : 'dim'],
+      ['Respawns performed', `${respawns}`, respawns > 0 ? 'ok' : 'dim'],
+    ];
+    if (archived) counters.push(['Damage marks', `${damageMarks}`, damageMarks > 0 ? 'bad' : 'dim']);
+
+    const body = [selectorRow, intro].concat(rows);
+    body.push(pairList(counters));
+    if (entries.length > 0) body.push(listBox);
+    const note = archived && history !== null && history !== undefined && history.note !== undefined && history.note !== ''
+      ? block(String(history.note), 'warn')
+      : null;
+    if (note !== null) body.push(note);
+    return card('Mission records', archived ? 'dim' : 'nav', body);
+  }
+  /* What happened, and where. These two cards read the one feed the app keeps in
+     `src/game-log.ts`: it tails the game's own `Logs\game.log` since the last look and keeps
+     what it found, so the lines shown are the game's own words. The marks on the two
+     holograms come from here, and nowhere else. */
   const logField = document.createElement('input');
   logField.setAttribute('type', 'text');
   logField.setAttribute('maxlength', '512');
@@ -2291,6 +2893,165 @@
       parts[slot.name] = typed;
     }
     return Object.keys(parts).length === 0 ? null : parts;
+  }
+
+  /* The wall's look — the three numbers the stylesheet draws panels with, beside the colours card
+     because they are the other half of the same appearance. The bounds come from the app's own
+     payload (`lookPayload` sends its bounds beside the values it paints now), so this page renders
+     a range it was told rather than one it remembers, and the accent slider's percent is judged by
+     the app. Every value is put in the row's own field so the player reads and edits what they
+     chose in white — a grey field is a value nobody has chosen. */
+  const LOOK_ROWS = [
+    {
+      field: 'cornerRadius',
+      word: 'corner-radius',
+      label: 'Corner round',
+      format: function (value) { return `${value} px of round`; },
+      meaning: function (value) {
+        return value <= 0
+          ? 'Square corners — every panel is a hard rectangle.'
+          : `Panel corners rounded by ${value} px.`;
+      },
+    },
+    {
+      field: 'edgeSize',
+      word: 'edge-size',
+      label: 'Edge width',
+      format: function (value) { return `${value} px`; },
+      meaning: function (value) {
+        return `Every panel outlined ${value} px wide — in the Edge colour, or in a panel's own accent where it has one.`;
+      },
+    },
+    {
+      field: 'accentStrength',
+      word: 'accent-strength',
+      label: 'Accent strength',
+      format: function (value) { return `${value}%`; },
+      meaning: function (value) {
+        return value <= 0
+          ? 'Accent edges off — an accent only names the words and lamps; every outline is the plain Edge colour.'
+          : `An accent's edge is that accent's own colour at ${value}% of its alpha — stronger is brighter, never a different colour, and every accent moves together.`;
+      },
+    },
+  ];
+
+  function applyLookValue(word, value, previous, input, render) {
+    const restore = function () {
+      if (input !== undefined && input !== null) input.value = String(previous);
+      if (render !== undefined && render !== null) render(previous);
+    };
+    const response = fetch(apiPath(`look?token=${encodeURIComponent(token)}`), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ [word]: value }),
+    });
+    return response
+      .json()
+      .catch(function () { return null; })
+      .then(function (answer) {
+        if (answer === null || answer.ok !== true) {
+          restore();
+          const reason = answer !== null && answer.error !== undefined ? String(answer.error) : 'the app did not answer';
+          noteAction(`The look was not changed: ${reason}`, 'bad');
+          renderActions();
+          return false;
+        }
+        noteAction(
+          answer.note === undefined ? `The wall's look is now ${word} ${value}.` : String(answer.note),
+          'ok',
+        );
+        renderActions();
+        return true;
+      });
+  }
+
+  function lookSlider(field, word, payload, format) {
+    const bound = payload[field];
+    if (bound === undefined) {
+      return paragraph(`The app did not report bounds for ${word}, so this page cannot offer it.`);
+    }
+    return rangeControl({
+      name: word,
+      min: Number(bound.min),
+      max: Number(bound.max),
+      step: Number(bound.step),
+      value: Number(payload.values[field]),
+      label: `${word} — the app's own range, ${bound.min} to ${bound.max} in steps of ${bound.step}.`,
+      format: format,
+      commit: function (value, input, render, previous) {
+        return applyLookValue(word, value, previous, input, render);
+      },
+    });
+  }
+
+  /* The address block, shared by the look and the colour cards: the wall's own address plus the
+     pins this app would answer with, so one copy carries the look AND the colours AND the layout
+     a player chose, and the paste needs nothing but itself. */
+  function wallPinBlock(card, data, label) {
+    const pins = [];
+    if (data.layout !== null && data.layout !== undefined && data.layout.pinned !== undefined) {
+      pins.push(`layout=${data.layout.pinned}`);
+    }
+    if (data.wall !== undefined && data.wall !== '') pins.push(data.wall);
+    const composed = pins.length === 0 ? '' : `&${pins.join('&')}`;
+    const base = data.links === undefined || data.links.overlay === undefined ? '' : data.links.overlay;
+    if (base === '') {
+      paragraph('The page was not given the wall address, so it cannot offer an address to copy.', 'warn');
+      return;
+    }
+    paragraph(
+      composed === ''
+        ? 'The wall address, with the wall this machine has chosen. Nothing else was pinned — this machine has no colour or look to carry yet.'
+        : `The wall address — copy or press. Pasting it into OBS opens the wall in this browser and reads back exactly the ${label} this machine holds.`,
+      'nav',
+    );
+    const row = document.createElement('div');
+    row.className = 'console-wall-pin';
+    printedAddress(card, 'Wall address with its pins', `${base}${composed}`);
+    const text = document.createElement('span');
+    text.textContent = `${base}${composed}`;
+    row.appendChild(text);
+    paragraph(row, 'nav');
+    if (composed !== '') {
+      button(
+        'copy the whole address',
+        function () { void copyLink(`${base}${composed}`, 'wall address with its pins'); },
+      );
+    }
+    paragraph(
+      `A pinned address is the whole record of this look — nothing is remembered in the browser, so a paste needs the address and nothing else. Pressing copy puts it on your clipboard.`,
+      'ink-dim',
+    );
+  }
+
+  function cardLook(payload) {
+    if (payload === null) {
+      return card('Look', 'warn', [paragraph('The app did not answer the look — no number is shown, and the wall paints its own defaults.', 'warn')]);
+    }
+    const rows = [];
+    for (const row of LOOK_ROWS) {
+      const bound = payload[row.field];
+      const value = payload.values[row.field];
+      const detail = bound === undefined
+        ? 'the app did not report its range'
+        : `${row.meaning(Number(value))} Its range is ${bound.min} to ${bound.max} in steps of ${bound.step}.`;
+      rows.push([row.label, detail, 'dim']);
+    }
+    const body = [pairList(rows)];
+    body.push(
+      paragraph(
+        'Press a slider and release it where you want — the value is sent when you let go, never while the pointer is held, and a value the app refuses is put back with its reason.',
+        'nav',
+      ),
+    );
+    for (const row of LOOK_ROWS) {
+      body.push(lookSlider(row.field, row.word, payload, row.format));
+    }
+    const note = document.createElement('p');
+    note.textContent = 'An accent edge always keeps its accent colour — the slider moves its strength, and only its strength.';
+    body.push(note);
+    wallPinBlock(card, payload, 'look and colours');
+    return card('Look', 'nav', body);
   }
 
   function cardTheme(theme) {
@@ -2583,6 +3344,10 @@
     events: function () { return cardEvents(data.events); },
     log: function () { return cardLog(data.status.log); },
     links: function () { return cardLinks(data.links); },
+    /* The launch this app made (or refused): the card reads the app's own answer, so the page and
+       the boot log say one thing about whether a browser was asked — and the clickable addresses
+       are the ones `links` carries, never a second pair. */
+    openpages: function () { return cardPages(data.links, data.status.launch); },
     cfg: function () { return cardUserCfg(data.status.userCfg); },
     /* Rebuilt on refresh so a controller plugged in after load is picked up and the framed
        reader re-reads the Gamepad API; between refreshes the frame keeps its own tick. */
@@ -2595,26 +3360,34 @@
     /* Rebuilt on refresh from the app's own answer — the two files beside the code — so the card
        and the alert at the top of the page read one version truth, never two. */
     update: function () { return cardUpdate(data.status.update); },
+    /* The log's own records, the notices it carries, and the telemetry events, oldest first: one
+       card reads the feed `src/game-log.ts` built, so it cannot disagree about what happened. */
+    feed: function () { return cardFeed(data.status.log, data.events); },
   };
 
-  /* The three groups, in the player's reading order: Overlay is the wall itself — map, panel
-     list, coverage cost, the addresses to copy — so they are the first thing on the page at
+  /* The four groups, in the player's reading order: Overlay is the wall itself — what the app did
+     with this machine's browser and the addresses to reach the pages, the map, the panel
+     list, the coverage cost, the addresses to copy — so they are the first thing on the page at
      1080p. Settings is everything the player configures about what the wall shows: the stick
      boxes, the button list, the mock switch, the on-foot switch, the wall colours, the hull caches,
      the game PC's own lines, and whether this build is the newest one published. Connections & logs
-     is the feeds, the record and the archive. The flat order is each group's order, so `cardOrder`,
+     is the feeds, the record and the archive. Dashboard is the reading of the session itself — what
+     the game logged as missions, objectives, contracts and notices, and what it said about the
+     player's damage — beside the two log cards, which live here rather than in Connections & logs
+     so one card ever reads a feed. The flat order is each group's order, so `cardOrder`,
      the dismissal and the grips all keep working — a grip can
      only drag a card over the cards of its own group, because the other groups are hidden. */
   const TAB_CARDS = {
     overlay: ['layout', 'picker', 'coverage', 'links'],
-    settings: ['sticks', 'buttons', 'mock', 'onfoot', 'theme', 'models', 'cfg', 'update'],
-    data: ['telemetry', 'attitude', 'consent', 'db', 'trends', 'sessions', 'events', 'log'],
+    settings: ['sticks', 'buttons', 'mock', 'onfoot', 'openpages', 'theme', 'models', 'cfg', 'update'],
+    data: ['telemetry', 'attitude', 'consent', 'db', 'trends', 'sessions'],
+    dashboard: ['feed', 'log', 'events'],
   };
   const CARD_TABS = {};
   for (const tabName of Object.keys(TAB_CARDS)) {
     for (const cardKey of TAB_CARDS[tabName]) CARD_TABS[cardKey] = tabName;
   }
-  const CARD_ORDER = TAB_CARDS.overlay.concat(TAB_CARDS.settings).concat(TAB_CARDS.data);
+  const CARD_ORDER = TAB_CARDS.overlay.concat(TAB_CARDS.settings).concat(TAB_CARDS.data).concat(TAB_CARDS.dashboard);
 
   /* The cards an edit repaints directly. The console never repaints on a timer: the full page
      is built once at launch and again only when the refresh button is pressed, while an edit
@@ -2847,6 +3620,7 @@
     links: null,
     saved: [],
     theme: null,
+    logHistory: null,
   };
 
   /* The fields the trends card draws: the four the player actually watches across a run, and
@@ -2882,6 +3656,15 @@
     if (panels !== null) data.panels = panels.panels;
     const events = await grab('events');
     if (events !== null) data.events = events;
+    /* Bounded persisted game-log history. One fetch at launch/refresh; selecting another session
+       fetches only that session's bounded records. Never a timer and never a second socket. */
+    const history = await grab('log-history');
+    if (history !== null) data.logHistory = history;
+    const chosenLog = resolveFeedSelection();
+    if (chosenLog !== 'live' && (history === null || history.selected !== chosenLog)) {
+      const chosen = await grab(`log-history?session=${encodeURIComponent(chosenLog)}`);
+      if (chosen !== null) data.logHistory = chosen;
+    }
     /* The names on disk, so the card can say what is there to load before the player presses save. */
     const saved = await grab('layout/saved');
     if (saved !== null && saved.names !== null && saved.names !== undefined) data.saved = saved.names;
@@ -3522,56 +4305,31 @@
     });
   }
 
-  /* Dragging the coverage slider: the knob follows the pointer, and the value it stops at is the
-     new cap. Nothing here computes the cap's effect — the server writes the number, it measures
-     the wall against it, and this page only moves a knob and re-reads the answer. */
-  let sliderTrack = null;
-
-  function bindCoverageSlider() {
-    document.addEventListener('pointerdown', function (event) {
-      const hit = event.target.closest === undefined ? null : event.target.closest('.console-slider');
-      if (hit === null) return;
-      sliderTrack = hit;
-    });
-    document.addEventListener('pointermove', function (event) {
-      if (sliderTrack === null) return;
-      const box = sliderTrack.getBoundingClientRect();
-      if (box.width <= 0) return;
-      /* One mapping both ways: the knob sits at (value - 1) / 99 along the track, so a pointer at
-         x reads back as the value whose knob is under it — 1 at the very left, 100 at the very
-         right, and the recommended 10 % under the notch the stylesheet draws. */
-      const raw = Math.round(((event.clientX - box.left) / box.width) * 99) + 1;
-      const percent = raw < 1 ? 1 : raw > 100 ? 100 : raw;
-      const knob = sliderTrack.firstChild;
-      if (knob === null || String(knob.textContent) === String(percent)) return;
-      knob.textContent = String(percent);
-      knob.style.left = `${((percent - 1) / 99) * 100}%`;
-      sliderTrack.setAttribute('data-value', String(percent));
-    });
-    document.addEventListener('pointerup', function () {
-      if (sliderTrack === null) return;
-      const percent = Number(sliderTrack.getAttribute('data-value'));
-      sliderTrack = null;
-      if (!Number.isFinite(percent)) return;
-      void applyCoverageCap(percent);
-    });
-  }
-
-  async function applyCoverageCap(percent) {
+  /* Committing the coverage slider (native change: release or keyboard step). `previous` is the
+     position the card was built with; if the server refuses, the input and its readout return to
+     it and the server's reason is printed. */
+  async function applyCoverageCap(percent, previous, input, render) {
+    const restore = function () {
+      if (input !== undefined && input !== null) input.value = String(previous);
+      if (render !== undefined && render !== null) render(previous);
+    };
     const response = await fetch(apiPath('coverage-cap'), {
       method: 'PUT',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ percent: percent }),
     });
+    let why = null;
+    try {
+      why = await response.json();
+    } catch (error) {
+      why = null;
+    }
     if (!response.ok) {
-      let why = { error: 'the server refused the new coverage cap' };
-      try {
-        why = await response.json();
-      } catch (error) {
-      }
-      noteAction(`${String(why.error)} The cap was not changed.`, 'bad');
+      restore();
+      const reason = why !== null && why.error !== undefined ? String(why.error) : `http ${response.status}`;
+      noteAction(`${reason} The cap was not changed.`, 'bad');
       renderActions();
-      return;
+      return false;
     }
     /* The cap moved, so the card's own numbers have to move with it: re-reading state here is
        what makes the card say the new number without waiting for a manual refresh. */
@@ -3580,9 +4338,50 @@
       const body = await state.json();
       if (body.status !== null && body.status.coverage !== null) {
         data.status.coverage = body.status.coverage;
+        const hadFocus = input !== undefined && input !== null && document.activeElement === input;
         paint(['coverage']);
+        if (hadFocus) {
+          const next = document.querySelector('input[data-range="coverage"]');
+          if (next !== null) next.focus();
+        }
       }
     }
+    return true;
+  }
+
+  /* Committing the HOTAS scale slider. The server resizes every `sticks` slot atomically and
+     refuses the whole change if any slot cannot fit; a refusal puts the input back and names the
+     blocking panel or cap. An accepted change replaces the editor's document and repaints the
+     cards that read it, without rebuilding this card so keyboard focus stays on the slider. */
+  async function applyHotasScale(scale, previous, input, render) {
+    const restore = function () {
+      if (input !== undefined && input !== null) input.value = String(previous);
+      if (render !== undefined && render !== null) render(previous);
+    };
+    const response = await fetch(apiPath('hotas-scale'), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify({ scale: scale }),
+    });
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch (error) {
+      answer = null;
+    }
+    if (!response.ok || answer === null || answer.ok !== true) {
+      restore();
+      const reason = answer !== null && answer.error !== undefined ? String(answer.error) : `http ${response.status}`;
+      noteAction(`The HOTAS scale was not changed: ${reason}`, 'bad');
+      renderActions();
+      return false;
+    }
+    adopt(answer);
+    noteAction(answer.note === undefined ? `The wall's sticks panels draw at ${scale}%.` : String(answer.note), 'ok');
+    renderActions();
+    paint(['coverage']);
+    paintEditorCards();
+    return true;
   }
 
   /* The manual refresh: one press re-reads every endpoint and rebuilds every card in its
@@ -3618,7 +4417,6 @@
     bindAlertPress();
     bindTabs();
     bindRefresh();
-    bindCoverageSlider();
     bindThemeColors();
     bindTypedFields();
     await refresh();

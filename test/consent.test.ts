@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { CONSENT_QUESTION, consentIsPrivate, declined, readConsent, writeConsent } from '../src/consent.ts';
+import { CONSENT_QUESTION, consentFileNote, consentIsPrivate, consentPrivacyWarning, consentRecordedText, declined, readConsent, writeConsent } from '../src/consent.ts';
 import type { ConsentRecord } from '../src/status.ts';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -126,4 +126,40 @@ test('a declined record is what `--clear` writes, and it is a refusal', () => {
   assert.strictEqual(record.agreed, false);
   assert.strictEqual(record.target, null);
   assert.strictEqual(record.at, null);
+});
+
+// ---------------------------------------------------------------------------
+// Platform seam: Windows does not test or warn about POSIX permission bits
+// ---------------------------------------------------------------------------
+test('Windows treats the record as private and warns about nothing, even at a loosened mode', () => {
+  const dir = scratch('consent');
+  const file = `${dir}/consent.json`;
+  writeConsent(file, declined(), 'win32');
+  chmodSync(file, 0o666);
+  assert.strictEqual(consentIsPrivate(file, 'win32'), true);
+  assert.strictEqual(consentPrivacyWarning(file, 'win32'), null);
+  assert.ok(!consentFileNote(file, 'win32').includes('0600'));
+  assert.ok(!consentRecordedText(file, 'win32').includes('0600'));
+});
+
+test('POSIX still detects a loosened record and names the mode in its warning', () => {
+  const dir = scratch('consent');
+  const file = `${dir}/consent.json`;
+  writeConsent(file, declined(), 'linux');
+  assert.strictEqual(consentPrivacyWarning(file, 'linux'), null);
+  chmodSync(file, 0o644);
+  assert.strictEqual(consentIsPrivate(file, 'linux'), false);
+  const warning = consentPrivacyWarning(file, 'linux');
+  assert.notStrictEqual(warning, null);
+  assert.ok(warning?.includes('0600'));
+  assert.ok(consentFileNote(file, 'linux').includes('0600'));
+  assert.ok(consentRecordedText(file, 'linux').includes('0600'));
+});
+
+test('Windows write requests 0600 at creation and does not fail when chmod is unenforced', () => {
+  const dir = scratch('consent');
+  const file = `${dir}/consent.json`;
+  const record: ConsentRecord = { agreed: true, target: 'http://192.168.1.69:39200', at: 1_700_000_000_000 };
+  assert.deepEqual(writeConsent(file, record, 'win32'), record);
+  assert.deepEqual(readConsent(file), record);
 });

@@ -5,7 +5,7 @@
 // its only "damage" hits are VFX child-effect errors, and it reports no injury at all — so the
 // hologram marks are driven by what the log said, never by what telemetry guessed.
 
-import { QUIT_TAG, createGameLog, describeLogSource, damageFor, findWindowsGameRoot, joinPath, parseLogLine, parseRegOutput, resolveGameLog } from '../src/game-log.ts';
+import { FEED_KINDS, QUIT_TAG, createGameLog, describeLogSource, damageFor, feedFor, findWindowsGameRoot, joinPath, logFingerprint, parseLogLine, parseRegOutput, resolveGameLog } from '../src/game-log.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -106,7 +106,7 @@ function fake(fs: Fs) {
     },
     read: (path: string, from: number) => {
       const bytes = Buffer.from(fs.content.get(path) ?? '', 'utf8');
-      return { bytes: bytes.slice(from), size: bytes.length };
+      return { bytes: bytes.slice(from), size: bytes.length, fingerprint: logFingerprint(bytes) };
     },
   };
 }
@@ -257,6 +257,36 @@ test('clearing the field ends the reading: the marks follow the file that is ope
   assert.strictEqual(tailer.info.suitDamageLines.length, 1);
 });
 
+test('a replaced game.log that is already larger than the old offset is detected by its fingerprint', () => {
+  const live: Fs = {
+    files: new Set(['/games/Star Citizen/Live/Logs/game.log']),
+    content: new Map([['/games/Star Citizen/Live/Logs/game.log', `${NOTICE}\n${QUIT}\n`]]),
+  };
+  const tailer = createGameLog({ at: 'here', root: '/games/Star Citizen', fs: fake(live) });
+  tailer.step();
+  assert.strictEqual(tailer.info.linesRead, 2);
+  assert.strictEqual(tailer.info.events.some((event) => event.tag === QUIT_TAG), true);
+  /* the new file opens with another line and is longer than the old offset: size alone would
+     skip its opening bytes, so the stored prefix fingerprint is what sees the replacement */
+  live.content.set(
+    '/games/Star Citizen/Live/Logs/game.log',
+    `${MISSION_END}\n${CONTRACT_ACCEPT}\n${SUIT_DAMAGE}\n${NOTICE}\n${QUIT}\n`,
+  );
+  tailer.step();
+  assert.strictEqual(tailer.info.linesRead, 5, 'the replacement file is read from byte zero');
+  assert.strictEqual(tailer.info.feed.some((record) => record.kind === 'contract'), true);
+  assert.strictEqual(tailer.info.suitDamageLines.length, 1);
+  assert.strictEqual(tailer.info.damage.length, 1);
+  /* quit was reset with the file: a second replacement after the quit line is still read */
+  live.content.set(
+    '/games/Star Citizen/Live/Logs/game.log',
+    `${CONTRACT_ACCEPT}\n${MISSION_END}\n${OBJECTIVE_PUSH}\n${ZONE_ENTER}\n${CHANNEL_JOIN}\n${REWARD_ONLY}\n${MEDICAL_BAY}\n${SHIP_WRECK}\n${RESPAWN_PLAN}\n${RESPAWN_DONE}\n`,
+  );
+  tailer.step();
+  assert.strictEqual(tailer.info.linesRead, 10);
+  assert.strictEqual(tailer.info.shipDamageLines.length, 0, 'live damage marks belong to the new file only');
+});
+
 test('this machine never finds a game folder on a non-Windows platform', () => {
   const none = createGameLog({ at: 'here', root: null });
   assert.strictEqual(none.info.file, null);
@@ -280,4 +310,285 @@ test('the registry is only asked on Windows, and the scan is injectable', () => 
   assert.strictEqual(process.platform === 'win32', false);
   const found = findWindowsGameRoot({ run: () => ({ exitCode: 0, stdout: 'MatchedExeFullPath REG_SZ C:\\games\\Star Citizen\\Live\\Binaries\\StarCitizen.exe' }) });
   assert.strictEqual(found, 'C:\\games\\Star Citizen');
+});
+/* The mission feed. Every line below is one the real sample writes verbatim — quoted here as
+   the game wrote it, because the reader's whole claim is that it records only shapes the log
+   actually carries. The one shape the sample never reaches (a failed objective) is the only
+   fixture flagged as invented, and the test says so. */
+const CONTRACT_ACCEPT = '<2026-12-27T21:38:26.938Z> [Notice] <SHUDEvent_OnNotification> Added notification "Contract Accepted:  Cease and Desist - (Dinkar Domingo) <EM4>[50 Rep]</EM4>: " [4] to queue. New queue size: 1, MissionId: [bbe2641c-f750-40dc-b6f8-a3af242e4a93], ObjectiveId: [] [Team_CoreGameplayFeatures][Missions][Comms]';
+const MISSION_START = '<2026-12-27T21:38:26.931Z> [Notice] <CSCPlayerMissionLog::MissionStartCommsNotification> MissionStart comms notification will not be sent - This mission has no MissionStart comms setup. ContractId: [3fc8e4fe-6975-4222-9c41-9332758aaf56]. MissionId: bbe2641c-f750-40dc-b6f8-a3af242e4a93 [Team_MissionFeatures][Missions][Comms]';
+const OBJECTIVE_PUSH = '<2026-12-27T21:38:27.512Z> [Notice] <ObjectiveUpserted> Received ObjectiveUpserted push message for: mission_id bbe2641c-f750-40dc-b6f8-a3af242e4a93 - objective_id da408dca-06a5-43c0-703f-78e3651bb39b - state MISSION_OBJECTIVE_STATE_INPROGRESS - created 1 - flags=Hidden|HiddenInUI|ShowInLog| [Team_GameServices][Missions]';
+const OBJECTIVE_AGAIN = '<2026-12-27T21:40:33.629Z> [Notice] <ObjectiveUpserted> Received ObjectiveUpserted push message for: mission_id bbe2641c-f750-40dc-b6f8-a3af242e4a93 - objective_id da408dca-06a5-43c0-703f-78e3651bb39b - state MISSION_OBJECTIVE_STATE_INPROGRESS - created 0 - flags=Hidden|ShowInLog| [Team_GameServices][Missions]';
+const PHASE_DONE = '<2026-12-27T21:42:42.673Z> [Notice] <ObjectiveUpserted> Received ObjectiveUpserted push message for: mission_id bbe2641c-f750-40dc-b6f8-a3af242e4a93 - objective_id phase_6f2e6df6-b012-43b3-b7b0-194e7ff9d8ca - state MISSION_OBJECTIVE_STATE_COMPLETED - created 0 - flags=Hidden|HiddenInUI|SilentUpdates|IgnoredForInheritedVisibility|OverallPhase| [Team_GameServices][Missions]';
+const PHASE_UPDATE = '<2026-12-27T21:42:42.673Z> [Notice] <CMissionLogEntry::UpdateActiveObjective> Objective updated id=phase_6f2e6df6-b012-43b3-b7b0-194e7ff9d8ca, flags=Hidden|HiddenInUI|SilentUpdates|IgnoredForInheritedVisibility|OverallPhase|, hidden=1, hiddenInUI=1, markerHidden=0, uiDisplay[Priority=0][Text=<= UNINITIALIZED =>] [Team_MissionFeatures][Missions]';
+const OBJECTIVE_UPDATE = '<2026-12-27T21:41:04.199Z> [Notice] <CMissionLogEntry::UpdateActiveObjective> Objective updated id=470137a7-e9d6-8941-b352-bd9bcf367c2f, flags=ShowInLog|LocalOnlyObjective|, hidden=0, hiddenInUI=0, markerHidden=0, uiDisplay[Priority=1][Text=Go to ~mission(Location)] [Team_MissionFeatures][Missions]';
+const MISSION_END = '<2026-12-27T21:42:42.696Z> [Notice] <MissionEnded> Received MissionEnded push message for: mission_id bbe2641c-f750-40dc-b6f8-a3af242e4a93 - mission_state MISSION_STATE_COMPLETED [Team_GameServices][Missions]';
+const END_MISSION = '<2026-12-27T21:42:42.697Z> [Notice] <EndMission> Ending mission for player. MissionId[bbe2641c-f750-40dc-b6f8-a3af242e4a93] Player[TroubleshooterNZ] PlayerId[204755745570] CompletionType[Complete] Reason[Mission Ended] [Team_MissionFeatures][Missions]';
+const OBJECTIVE_HUD = '<2026-12-27T21:41:04.218Z> [Notice] <SHUDEvent_OnNotification> Added notification "Objective Complete: Go to Campsite';
+const OBJECTIVE_NEW = '<2026-12-27T21:38:26.938Z> [Notice] <SHUDEvent_OnNotification> Added notification "New Objective: Go to Campsite: " [5] to queue. New queue size: 2, MissionId: [bbe2641c-f750-40dc-b6f8-a3af242e4a93], ObjectiveId: [470137a7-e9d6-8941-b352-bd9bcf367c2f] [Team_CoreGameplayFeatures][Missions][Comms]';
+const REWARD_ONLY = '<2026-12-27T21:42:42.703Z> [Notice] <SHUDEvent_OnNotification> Added notification "Cease and Desist - (Dinkar Domingo) <EM4>[50 Rep]</EM4>: " [11] to queue. New queue size: 1, MissionId: [bbe2641c-f750-40dc-b6f8-a3af242e4a93], ObjectiveId: [] [Team_CoreGameplayFeatures][Missions][Comms]';
+const ZONE_ENTER = '<2026-12-27T21:29:47.467Z> [Notice] <SHUDEvent_OnNotification> Added notification "Entering Armistice Zone - Combat Prohibited: " [1] to queue. New queue size: 1, MissionId: [00000000-0000-0000-0000-000000000000], ObjectiveId: [] [Team_CoreGameplayFeatures][Missions][Comms]';
+const CHANNEL_JOIN = '<2026-12-27T21:35:32.124Z> [Notice] <SHUDEvent_OnNotification> Added notification "You have joined channel \'Drake Clipper : TroubleshooterNZ\'.';
+const MEDICAL_BAY = '<2026-12-27T21:46:01.504Z> [Notice] <Inventory Token Flow> Relinquishing access token[granted: 1] for User[204755745570] on Entity[PersonalStorage_DRAK_Clipper_Medical, 1029412882510] with Inventory[] [Team_CoreGameplayFeatures][Inventory]';
+/* The second half of the line above — the game wrote a notice's text over two lines, and the
+   half carries no time of its own. */
+const HALF_NOTICE = ': " [9] to queue. New queue size: 1, MissionId: [bbe2641c-f750-40dc-b6f8-a3af242e4a93], ObjectiveId: [470137a7-e9d6-8941-b352-bd9bcf367c2f] [Team_CoreGameplayFeatures][Missions][Comms]';
+/* The gameplay half — verbatim lines from the eighteen real logs in /home/trbl/shared/logsample,
+   quoted as those logs wrote them. A destroyed ship names its class, the game's own reason, and a
+   killer handle; the [EASpawn] lines name a player by name and id. The state transition and the
+   game-start revive are here to prove the reader does not claim those as the player's deaths. */
+const SHIP_WRECK = '<2026-12-23T03:42:44.395Z> [Notice] <Vehicle Destroyed> Vehicle \'DRAK_Clipper_1016950899256\' [1016950899256] class \'DRAK_Clipper\' (owner player [204755745570], driver [0]) destroyed: reason [SelfDestruct] level [0] -> [2] flags [2022] killer \'TroubleshooterNZ\' [204755745570] authority [0] [Team_CGP4][Vehicle]';
+const RESPAWN_PLAN = '<2026-12-24T19:39:05.216Z> [Notice] <[EASpawn] ScheduleRespawn> [EASpawn][EASpawn::CRespawnScheduler::ScheduleRespawn] player:TroubleshooterNZ id:204755745570 reason:ProcessSpawning scheduleSpawnType:SignalRespawn [Team_CGP5][EA]';
+const RESPAWN_DONE = '<2026-12-24T19:39:18.445Z> [Notice] <[EASpawn] PerformRespawn> [EASpawn][EASpawn::CRespawnExecutor::PerformRespawn::<lambda_1>::operator ()] player:TroubleshooterNZ id:204755745570 team:255 lastSpawnTeamId:255 [Team_CGP5][EA]';
+const SPAWN_STATE = '<2026-12-24T19:39:18.445Z> [Notice] <[EASpawn] SpawnStateTransition> [EASpawn][EASpawn::CRespawnExecutor::OnStateTransition] player:TroubleshooterNZ id:204755745570 prev:Invalid next:Setup [Team_CGP5][EA]';
+const REVIVE_START = '<2026-12-24T19:38:59.118Z> [Notice] <[EASpawn] ReviveAllPlayers> [EASpawn][CGameRulesEASpawning::ReviveAllPlayers] Type:OnGameStart bStartingNewGame:1 bStartingNewRound:0 bStartingFirstRound:0 bIsTeamGame:0 bIsOnFoot: [Team_CGP5][EA]';
+
+/* Reads a line the game actually logged into one record, and says what the record keeps. */
+function readFeed(line: string): { kind: string; label: string; text: string; mission: string; contract: string; objective: string } | null {
+  const parsed = parseLogLine(line);
+  if (parsed === null) return null;
+  const record = feedFor(parsed);
+  if (record === null) return null;
+  assert.strictEqual(FEED_KINDS.includes(record.kind), true, `the reader only reports kinds the card has words for: ${record.kind}`);
+  return {
+    kind: record.kind,
+    label: record.label,
+    text: record.text,
+    mission: record.mission,
+    contract: record.contract,
+    objective: record.objective,
+  };
+}
+
+test('a contract accepted reads as one record: its title, the mission under it, the reward it offered', () => {
+  const read = readFeed(CONTRACT_ACCEPT);
+  assert.deepStrictEqual(read, {
+    kind: 'contract',
+    label: 'Cease and Desist',
+    text: 'reputation reward: 50 Rep',
+    mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+    contract: '',
+    objective: '',
+  });
+});
+
+test('the mission log\'s own start line names the mission and the contract it runs', () => {
+  const read = readFeed(MISSION_START);
+  assert.deepStrictEqual(read, {
+    kind: 'mission-start',
+    label: '',
+    text: '',
+    mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+    contract: '3fc8e4fe-6975-4222-9c41-9332758aaf56',
+    objective: '',
+  });
+});
+
+test('an objective push that starts one is a record; a push that re-states it is not', () => {
+  const started = readFeed(OBJECTIVE_PUSH);
+  assert.strictEqual(started !== null, true);
+  if (started !== null) {
+    assert.deepStrictEqual(started, {
+      kind: 'objective-upserted',
+      label: '',
+      text: '',
+      mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+      contract: '',
+      objective: 'da408dca-06a5-43c0-703f-78e3651bb39b',
+    });
+  }
+  assert.strictEqual(readFeed(OBJECTIVE_AGAIN), null, 'the services restating an objective the player is already in is bookkeeping, not an event');
+});
+
+test('a push that reaches a completed state is the objective\'s end, and a phase\'s id stays a phase', () => {
+  const done = readFeed(PHASE_DONE);
+  assert.deepStrictEqual(done, {
+    kind: 'objective-complete',
+    label: '',
+    text: '',
+    mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+    contract: '',
+    objective: 'phase_6f2e6df6-b012-43b3-b7b0-194e7ff9d8ca',
+  });
+});
+
+test('the mission log names the phase a mission is in, apart from the objectives under it', () => {
+  const phase = readFeed(PHASE_UPDATE);
+  assert.deepStrictEqual(phase, {
+    kind: 'phase-notice',
+    label: '',
+    text: '',
+    mission: '',
+    contract: '',
+    objective: 'phase_6f2e6df6-b012-43b3-b7b0-194e7ff9d8ca',
+  });
+  const objective = readFeed(OBJECTIVE_UPDATE);
+  assert.deepStrictEqual(objective, {
+    kind: 'objective-updated',
+    label: '',
+    text: '',
+    mission: '',
+    contract: '',
+    objective: '470137a7-e9d6-8941-b352-bd9bcf367c2f',
+  });
+});
+
+test('either end-of-mission line names that it ended, and the state the mission reached', () => {
+  assert.deepStrictEqual(readFeed(MISSION_END), {
+    kind: 'mission-ended',
+    label: 'completed',
+    text: '',
+    mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+    contract: '',
+    objective: '',
+  });
+  assert.deepStrictEqual(readFeed(END_MISSION), {
+    kind: 'mission-ended',
+    label: 'completed',
+    text: '',
+    mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+    contract: '',
+    objective: '',
+  });
+});
+
+test('what the HUD showed is a record too — the objective the player finished, the new one beside it', () => {
+  assert.deepStrictEqual(readFeed(OBJECTIVE_NEW), {
+    kind: 'objective-new',
+    label: 'Go to Campsite',
+    text: '',
+    mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+    contract: '',
+    objective: '470137a7-e9d6-8941-b352-bd9bcf367c2f',
+  });
+  /* the sample cut this notice over two lines, so the record carries the words it started with
+     and no time of its own beyond the first half's */
+  const done = readFeed(OBJECTIVE_HUD);
+  assert.deepStrictEqual(done, {
+    kind: 'objective-complete',
+    label: 'Go to Campsite',
+    text: '',
+    mission: '',
+    contract: '',
+    objective: '',
+  });
+});
+
+test('a reward the HUD shows on its own is its own record, beside the contract it belongs to', () => {
+  assert.deepStrictEqual(readFeed(REWARD_ONLY), {
+    kind: 'notice-reward',
+    label: 'Cease and Desist',
+    text: 'reputation reward: 50 Rep',
+    mission: 'bbe2641c-f750-40dc-b6f8-a3af242e4a93',
+    contract: '',
+    objective: '',
+  });
+});
+
+test('a zone notice keeps the zone\'s name and the game\'s own warning about it apart', () => {
+  assert.deepStrictEqual(readFeed(ZONE_ENTER), {
+    kind: 'notice-zone',
+    label: 'Armistice Zone',
+    text: 'Combat Prohibited',
+    mission: '',
+    contract: '',
+    objective: '',
+  });
+  /* the jurisdiction notice the other test in this file reads is the same shape with no
+     warning and no mission: the all-zero id is the game's own "no mission", kept as empty */
+  const none = readFeed(NOTICE);
+  assert.deepStrictEqual(none, {
+    kind: 'notice-zone',
+    label: 'People\'s Alliance Jurisdiction',
+    text: '',
+    mission: '',
+    contract: '',
+    objective: '',
+  });
+});
+
+test('the comms channel named in a notice is the record\'s, with the ship\'s own words', () => {
+  assert.deepStrictEqual(readFeed(CHANNEL_JOIN), {
+    kind: 'notice-channel',
+    label: 'Drake Clipper : TroubleshooterNZ',
+    text: '',
+    mission: '',
+    contract: '',
+    objective: '',
+  });
+});
+
+test('a medical line is the ship\'s own inventory flow, and nothing names the player by itself', () => {
+  assert.deepStrictEqual(readFeed(MEDICAL_BAY), {
+    kind: 'medical',
+    label: '',
+    text: 'PersonalStorage_DRAK_Clipper_Medical',
+    mission: '',
+    contract: '',
+    objective: '',
+  });
+});
+
+test('a shape the reader does not know is not recorded at all, so the card shows no invented row', () => {
+  assert.strictEqual(readFeed(VFX), null);
+  assert.strictEqual(readFeed(QUIT), null, 'the session\'s own end is the events card, not a mission record');
+  assert.strictEqual(readFeed(SHIP_DAMAGE), null, 'damage belongs to the holograms, not the mission list');
+  /* the half-line the game cut mid-write carries no time and no tag: it is not a line */
+  assert.strictEqual(readFeed(HALF_NOTICE), null);
+  const untagged = parseLogLine(HALF_NOTICE);
+  assert.strictEqual(untagged, null);
+});
+
+test('a destroyed ship reads as one record: its class, the game\'s own reason, the killer it names', () => {
+  assert.deepStrictEqual(readFeed(SHIP_WRECK), {
+    kind: 'ship-destroyed',
+    label: 'DRAK_Clipper',
+    text: 'the game\'s own reason: SelfDestruct — killer: TroubleshooterNZ',
+    mission: '',
+    contract: '',
+    objective: '',
+  }, 'the record keeps only what the line names — the class, reason and killer are the game\'s own words');
+});
+
+test('a scheduled respawn names the player and the game\'s reason; a performed one names the player', () => {
+  assert.deepStrictEqual(readFeed(RESPAWN_PLAN), {
+    kind: 'respawn-scheduled',
+    label: 'TroubleshooterNZ',
+    text: 'the game\'s reason: ProcessSpawning',
+    mission: '',
+    contract: '',
+    objective: '',
+  });
+  assert.deepStrictEqual(readFeed(RESPAWN_DONE), {
+    kind: 'respawn-done',
+    label: 'TroubleshooterNZ',
+    text: '',
+    mission: '',
+    contract: '',
+    objective: '',
+  }, 'the performed respawn says nothing beyond the line — the game gave it no reason');
+});
+
+test('the spawn state machine and the game-start revive are not claimed as the player\'s deaths', () => {
+  assert.strictEqual(readFeed(SPAWN_STATE), null, 'a SpawnStateTransition is the state machine moving, never a death');
+  assert.strictEqual(readFeed(REVIVE_START), null, 'every ReviveAllPlayers in the real logs names OnGameStart — a game start, not a player death');
+});
+
+test('the tailer carries the feed in the record it hands the console, oldest first', () => {
+  const live: Fs = {
+    files: new Set(['/games/Star Citizen/Live/Logs/game.log']),
+    content: new Map([
+      [
+        '/games/Star Citizen/Live/Logs/game.log',
+        `${ZONE_ENTER}\n${CONTRACT_ACCEPT}\n${OBJECTIVE_PUSH}\n${MISSION_END}\n${MEDICAL_BAY}\n`,
+      ],
+    ]),
+  };
+  const tailer = createGameLog({ at: 'here', root: '/games/Star Citizen', fs: fake(live) });
+  tailer.step();
+  const kinds = tailer.info.feed.map((record) => record.kind);
+  assert.deepStrictEqual(kinds, ['notice-zone', 'contract', 'objective-upserted', 'mission-ended', 'medical'], 'the story is kept in the order the game wrote it');
+  assert.strictEqual(tailer.info.feed.every((record) => record.source === 'game-log'), true);
+  assert.strictEqual(tailer.info.feed[1].label, 'Cease and Desist');
+  assert.strictEqual(tailer.info.feed[3].mission, 'bbe2641c-f750-40dc-b6f8-a3af242e4a93');
 });

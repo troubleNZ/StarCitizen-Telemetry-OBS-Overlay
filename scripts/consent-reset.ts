@@ -7,9 +7,9 @@
 // Changing the bridge target address does NOT re-prompt (§12.1): a silent re-prompt on every address
 // change is worse UX than an explicit reset, so this script is the deliberate way back. It writes
 // the only consent record there is — the app reads it and never writes one — the question, the
-// target it was agreed against, and the date — at 0600, so the console's status line can keep
-// echoing what is leaving and where.
-import { CONSENT_QUESTION, consentIsPrivate, declined, readConsent, writeConsent } from '../src/consent.ts';
+// target it was agreed against, and the date — kept at 0600 on POSIX, and under the user data
+// directory on Windows, so the console's status line can keep echoing what is leaving and where.
+import { CONSENT_QUESTION, consentPrivacyWarning, consentRecordedText, declined, readConsent, writeConsent } from '../src/consent.ts';
 import type { ConsentRecord } from '../src/status.ts';
 import { readConfig } from '../src/config.ts';
 import { createLogger } from '../src/logger.ts';
@@ -62,8 +62,9 @@ async function main(): Promise<void> {
   } else {
     log.info('Not enabled: the overlay blanks and DB writes stop. Re-run this script to change it.');
   }
-  if (!consentIsPrivate(file)) log.warn(`${file} is readable by others; it must be 0600`);
-  else log.info(`Recorded in ${file} at 0600.`);
+  const warning = consentPrivacyWarning(file);
+  if (warning !== null) log.warn(warning);
+  else log.info(consentRecordedText(file));
 }
 
 main().catch((error) => {

@@ -7,9 +7,11 @@
 
 import type { Snapshot, SnapshotMode } from './snapshot.ts';
 import type { Coverage } from './layout.ts';
+import type { LookBounds } from './look.ts';
 import type { PanelDef } from './panels.ts';
 import type { GameLogInfo } from './game-log.ts';
 import type { UpdateDetail } from './version.ts';
+import type { LaunchDetail } from './browser.ts';
 
 /**
  * What the log layer knows about the live game folder. The shape is `game-log.ts`'s — it is the
@@ -45,14 +47,22 @@ export interface ConnectionDetail {
 
 export interface DbDetail {
   enabled: boolean;
+  /** Which adapter the writer opened: SQLite (the fresh default) or MariaDB (existing configs). */
+  driver: 'sqlite' | 'mariadb';
   /** Boot's read-only drift check (§14.7). */
   ok: boolean;
-  /** Columns the table is missing or has with the wrong type. */
+  /** Columns or tables the live database is missing or has with the wrong type. */
   missing: string[];
   /** Where the fix lives, when there is one. */
   migrate: string | null;
   /** Rows written since boot, for the console's "is it actually writing" check. */
   rowsWritten: number;
+  /** The schema version the live database reports, or `null` when it is absent/unreadable. */
+  schemaVersion: number | null;
+  /** Archived game-log feed/damage rows projected into the DB since boot. */
+  logRowsWritten: number;
+  /** The last archive projection failure, when one happened; `null` when projection is healthy. */
+  logError: string | null;
   note: string;
 }
 
@@ -96,6 +106,13 @@ export interface StatusPayload {
   /** The consent record's effect (§12.1): where the bridge is pushing, or "nothing leaves the game PC". */
   consent: ConsentDetail;
   coverage: Coverage;
+  /**
+   * The look's own bounds — corner radius, edge thickness and accent strength — which the console's
+   * sliders render from rather than hard-code. The current values travel in `Wall.theme` (the same
+   * channel that carries colours), so a card that wants to know what the wall paints reads the
+   * theme; these bounds are the one answer about what it may ask for.
+   */
+  look: LookBounds;
   /** Panels the layout names that the wall could not place, and fields with no data. */
   unplaced: string[];
   noData: string[];
@@ -114,6 +131,16 @@ export interface StatusPayload {
    * the check makes no network request. `needed` is what lights the console's update alert.
    */
   update: UpdateDetail;
+  /**
+   * One launch, both halves: which pages this app is set to open at launch (`OPEN_PAGES`, moved at
+   * run time by the Settings card) and what the launch that already happened did. `src/browser.ts`
+   * writes the answer once the server is listening and this app is the only process that can know
+   * it, so the card and the boot log print one answer — a player running with `LOG_LEVEL=error`
+   * still reads the fact, including why nothing was opened. The mode travels beside the answer
+   * because the card offers the choice and reports the result on the same card, and an option row
+   * and a result row must not disagree about which pages a launch takes.
+   */
+  launch: LaunchDetail;
   /** The `user.cfg` lines the player must have set (§9), printed verbatim. */
   userCfg: string[];
 }

@@ -1,210 +1,96 @@
-// MariaDB store — the trends and session statistics the live wall cannot show.
+// Database writer — telemetry snapshots, sessions, stream events and the archived game-log projection.
 //
-// One writer, on the machine running OBS (§14.1). Under the shipped default (`BRIDGE_MODE=local`)
-// the path is the game's own port -> this server -> these tables; under split it is game -> bridge
-// -> `POST /api/bridge/state` -> this server -> the same tables. Either way the game PC never logs
-// in, and there is no second copy of the data to keep in sync.
+// One writer, on the machine running OBS (§14.1). The writer talks to a small async store
+// (`src/db-store.ts`): MariaDB through mysql2 or SQLite through Node's built-in `node:sqlite`. Both
+// dialects share the logical schema in `src/db-schema.ts`; ignore syntax, column inspection and
+// transaction spelling live in the adapters, not here.
 //
-// The app never creates or changes a table (§14.8): `deploy/db-init.sql` is the player's job, and
-// boot only ever reads. `SHOW COLUMNS snapshot` is compared against the same generated column list
-// that shipped SQL came from, and on a mismatch writes are switched off with a console message
-// rather than silently corrupting the shape or crashing the overlay.
+// The app never creates or changes a table (§14.8): `deploy/db-init.sql`,
+// `deploy/db-init.sqlite.sql` and the numbered migrations are the player's setup step. Boot only
+// reads the live table shapes and compares them with the generated schema; on any drift writes are
+// switched off with a useful message rather than silently corrupting the shape or crashing the wall.
 //
-// Writes are 1 Hz (`DB_SAMPLE_MS`), batched into one INSERT per flush — never the 20 Hz stream
-// rate. Rows whose frame carries no `actor` are skipped: a menu frame is not a second of play.
+// Writes are 1 Hz (`DB_SAMPLE_MS`), batched into one insert per flush — never the 20 Hz stream rate.
+// Rows whose frame carries no `actor` are skipped: a menu frame is not a second of play. The
+// game-log archive is projected separately, insert-ignore idempotently, and a projection failure is
+// reported in the DB card without ever blocking or losing the archive file.
 
-import { createConnection } from 'mysql2';
-import type { Connection, ConnectionOptions, QueryError, QueryValues, ResultSetHeader, RowDataPacket } from 'mysql2';
-import type { Catalogue, FieldDef, ThresholdRule } from './catalogue.ts';
+import type { Catalogue } from './catalogue.ts';
 import type { RawValue, Snapshot, SnapshotMode } from './snapshot.ts';
 import type { DbDetail } from './status.ts';
 import type { Logger } from './logger.ts';
 import type { SchemaModel } from './schema.ts';
 import { enumState } from './schema.ts';
+import type { AppConfig } from './config.ts';
+import {
+  DB_PROTO_TAG,
+  DB_SCHEMA_TAG,
+  DB_SCHEMA_VERSION,
+  dbColumns,
+  expectedColumnsFor,
+  requiredTables,
+  sqliteAffinity,
+  sqliteTypeOf,
+  type DbColumn,
+  type DbDialect,
+} from './db-schema.ts';
+import { createDbStore, type Connect, type DbColumnInfo, type DbStore, type DbValue } from './db-store.ts';
+import type { ArchiveChange, ArchivedRecord, LogArchive, LogSessionSummary } from './log-archive.ts';
 
-/** The tag the committed SQL was generated at, recorded in `meta.proto_tag` (§14). */
-export const DB_PROTO_TAG = 'sc-5.0.4';
-export const DB_SCHEMA_TAG = 'telemetry-overlay';
+export {
+  DB_PROTO_TAG,
+  DB_SCHEMA_TAG,
+  DB_SCHEMA_VERSION,
+  PROMOTED_FIELDS,
+  dbColumnComment,
+  dbColumns,
+  dbPromotedColumns,
+  dbSqlBlock,
+  dbSqlType,
+  expectedColumnsFor,
+  requiredTables,
+  sqliteAffinity,
+} from './db-schema.ts';
+export type { DbColumn, DbDialect } from './db-schema.ts';
+export type { DbStore, DbValue } from './db-store.ts';
 
 /** Root message every catalogue path is written against. */
 const ROOT = 'sc.game.telemetry.v1.TelemetryStreamResponse';
 
 export interface DbOptions {
-  host: string;
-  port: number;
-  name: string;
-  user: string;
-  password: string;
+  driver: DbDialect;
+  host?: string;
+  port?: number;
+  name?: string;
+  user?: string;
+  password?: string;
+  /** The SQLite file under the app's data directory. */
+  sqlitePath?: string;
   /** Write rate. Never the stream rate. */
   sampleMs: number;
-  /** Rows older than this are deleted on the boot prune (§14.9). */
+  /** Rows older than this are deleted on the boot prune (§14.9); 0 keeps everything. */
   pruneDays: number;
-  /**
-   * The connection to talk to. Only the DB tests set this — a sink that answers canned SQL, so the
-   * write path (batching, throttle, session rows) is testable without a live MariaDB (§11).
-   */
+  /** MariaDB test seam: a sink instead of a real mysql2 connection. */
   connection?: Connect;
+  /** Direct store injection for tests and scripts; the app builds one from `driver`. */
+  store?: DbStore;
+  /** Platform seam for SQLite file modes. */
+  platform?: NodeJS.Platform;
 }
 
-/** A MariaDB connection. Tests hand this a sink that answers canned SQL; the app uses mysql2's own. */
-export type Connect = (options: ConnectionOptions) => Connection;
-
-/** A column of the `snapshot` table, and the catalogue field it carries when it is a promoted one. */
-export interface DbColumn {
-  name: string;
-  /** The SQL type as written in `deploy/db-init.sql`. */
-  sqlType: string;
-  /** The comment line the generator emits, carrying id, unit and thresholds. */
-  comment: string;
-  /** The catalogue field id, or `null` for the fixed bookkeeping columns. */
-  field: string | null;
-  /**
-   * The multiplier the column's unit is stated after, or `null` when the column holds the value
-   * exactly as the catalogue gives it.
-   *
-   * `fields.toml` states units the player reads (`hull` is `%`, `speed_kmh` is km/h) while the
-   * stream carries the raw value (`hull` 0..1, speed in m/s), so the writer multiplies on the way
-   * in. A column named `_kmh` that held m/s would be a trap for every chart drawn off it.
-   */
-  multiply: number | null;
-}
-
-/**
- * The promoted (trendable) set, in the order the generator emits them: sorted by field id, so a
- * diff of the generated block is reviewable and a new field lands in a predictable place.
- *
- * This is a curated selection, not a rule over the catalogue: `fields.toml` says nothing about
- * which fields are worth a column of their own, so the list lives here and the generator validates
- * every id against the catalogue. `qt_state` is in it because the session row needs the quantum-
- * travel timeline, which no numeric column can give.
- */
-export const PROMOTED_FIELDS: Array<{ id: string; column: string }> = [
-  { id: 'ambient_radiation', column: 'ambient_radiation' },
-  { id: 'alt', column: 'alt' },
-  { id: 'body_temp', column: 'body_temp' },
-  { id: 'boost_reserves', column: 'boost_reserves' },
-  { id: 'crime_stat', column: 'crime_stat' },
-  { id: 'ext_temp', column: 'ext_temp' },
-  { id: 'gravity', column: 'gravity' },
-  { id: 'h2_fuel', column: 'h2_fuel' },
-  { id: 'heart_rate', column: 'heart_rate' },
-  { id: 'heading', column: 'heading' },
-  { id: 'hull', column: 'hull' },
-  { id: 'hunger', column: 'hunger' },
-  { id: 'oxygen', column: 'oxygen' },
-  { id: 'packet_loss', column: 'packet_loss' },
-  { id: 'ping', column: 'ping' },
-  { id: 'pressure', column: 'pressure' },
-  { id: 'qt_dist', column: 'qt_dist' },
-  { id: 'qt_eta', column: 'qt_eta' },
-  { id: 'qt_fuel', column: 'qt_fuel' },
-  { id: 'qt_state', column: 'qt_state' },
-  { id: 'health', column: 'health' },
-  { id: 'shields', column: 'shields' },
-  { id: 'speed', column: 'speed_kmh' },
-  { id: 'thirst', column: 'thirst' },
-  { id: 'uec', column: 'uec' },
-  { id: 'vsi', column: 'vsi' },
-];
-
-/** The fixed bookkeeping columns, in SQL order, before the promoted block. */
-const FIXED_COLUMNS: DbColumn[] = [
-  { name: 'session_id', sqlType: 'BIGINT', comment: 'session row id; one connected run', field: null, multiply: null },
-  { name: 'ts_ms', sqlType: 'BIGINT', comment: 'game clock UTC ms; the primary key', field: null, multiply: null },
-  { name: 'seq', sqlType: 'INT', comment: 'header.sequence, 0 when the frame carried no header', field: null, multiply: null },
-  {
-    name: 'mode',
-    sqlType: "ENUM('ship','foot','none')",
-    comment: 'seat state at the sample',
-    field: null,
-    multiply: null,
-  },
-];
-
-/** The detail-only column after the promoted block. Never filtered, only read for detail. */
-const RAW_COLUMN: DbColumn = {
-  name: 'raw',
-  sqlType: 'JSON',
-  comment: 'full snapshot; detail views only, never filtered',
-  field: null,
-  multiply: null,
-};
-
-/** SQL type for one promoted field, chosen from the catalogue so the DB cannot lie about a value. */
-export function dbSqlType(field: FieldDef): string {
-  // aUEC balances pass 2^31 comfortably, so the balance is a 64-bit integer.
-  if (field.id === 'uec') return 'BIGINT';
-  // Crime status is a bounded counter, not a balance.
-  if (field.id === 'crime_stat') return 'INT';
-  // Enum columns carry the de-prefixed state word, not the ordinal.
-  if (field.kind === 'Enum') return 'VARCHAR(16)';
-  return 'DOUBLE';
-}
-
-/** The comment the generator writes beside a promoted column, so the SQL is readable on its own. */
-export function dbColumnComment(field: FieldDef): string {
-  const parts = [`id=${field.id}`];
-  if (field.unit !== undefined) parts.push(`unit=${field.unit}`);
-  if (field.precision !== undefined) parts.push(`p=${field.precision}`);
-  const threshold: ThresholdRule | undefined = field.threshold;
-  if (threshold !== undefined) {
-    if (threshold.low !== undefined) parts.push(`low=${thresholdText(threshold.low)}`);
-    if (threshold.high !== undefined) parts.push(`high=${thresholdText(threshold.high)}`);
-  }
-  return parts.join(' ');
-}
-
-function thresholdText(side: { warning: number | undefined; danger: number | undefined; critical: number | undefined }): string {
-  const parts: string[] = [];
-  if (side.warning !== undefined) parts.push(`w${side.warning}`);
-  if (side.danger !== undefined) parts.push(`d${side.danger}`);
-  if (side.critical !== undefined) parts.push(`c${side.critical}`);
-  return parts.join('/');
-}
-
-/** The promoted block, generated from the catalogue and validated against it. */
-export function dbPromotedColumns(catalogue: Catalogue): DbColumn[] {
-  const out: DbColumn[] = [];
-  for (const entry of PROMOTED_FIELDS) {
-    const field = catalogue.byId[entry.id];
-    if (field === undefined) {
-      throw new Error(`db: promoted field ${entry.id} is not in the catalogue`);
-    }
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(entry.column)) {
-      throw new Error(`db: column name ${entry.column} is not a legal MariaDB identifier`);
-    }
-    out.push({
-      name: entry.column,
-      sqlType: dbSqlType(field),
-      comment: dbColumnComment(field),
-      field: entry.id,
-      multiply: field.transform === undefined ? null : field.transform.multiply ?? null,
-    });
-  }
-  return out;
-}
-
-/** Every `snapshot` column, in SQL order: fixed, promoted, raw. */
-export function dbColumns(catalogue: Catalogue): DbColumn[] {
-  return [...FIXED_COLUMNS, ...dbPromotedColumns(catalogue), RAW_COLUMN];
-}
-
-/** The generated `CREATE TABLE … snapshot` block, as committed in `deploy/db-init.sql`. */
-export function dbSqlBlock(catalogue: Catalogue): string {
-  const columns = dbColumns(catalogue);
-  const lines = columns.map((column) => {
-    const comment = column.comment === '' ? '' : ` COMMENT '${column.comment.replace(/'/g, "''")}'`;
-    const required = column.name === 'session_id' || column.name === 'ts_ms' || column.name === 'seq';
-    const head = `${column.name} ${column.sqlType}${required ? ' NOT NULL' : ' NULL'}`;
-    return column.name === 'mode' ? `${head} DEFAULT 'none'${comment}` : `${head}${comment}`;
-  });
-  return [
-    'CREATE TABLE IF NOT EXISTS snapshot (',
-    ...lines.map((line, index) => `  ${line}${index === lines.length - 1 ? '' : ','}`),
-    '  PRIMARY KEY (ts_ms),',
-    '  KEY idx_session (session_id)',
-    ") COMMENT 'one row per second of gameplay; never written at stream rate';",
-  ].join('\n');
+/** Build the writer's options from the app config. */
+export function dbOptions(config: AppConfig): DbOptions {
+  return {
+    driver: config.dbDriver,
+    host: config.dbHost,
+    port: config.dbPort,
+    name: config.dbName,
+    user: config.dbUser,
+    password: config.dbPassword,
+    sqlitePath: config.dbSqlitePath,
+    sampleMs: config.dbSampleMs,
+    pruneDays: config.dbPruneDays,
+  };
 }
 
 /** Types MariaDB reports for a column, accepted for each declared SQL type. */
@@ -213,14 +99,23 @@ const TYPE_MATCH: Record<string, RegExp> = {
   INT: /^int/i,
   DOUBLE: /^(double|float)/i,
   JSON: /^(json|longtext|text)/i,
+  TEXT: /^(text|tinytext|mediumtext|longtext|varchar|char)/i,
   VARCHAR: /^(char|varchar|string)/i,
   ENUM: /^enum/i,
 };
 
-function typeAccepts(declared: string, reported: string): boolean {
-  const base = declared.replace(/\(.*/, '');
+export function typeAccepts(declared: string, reported: string): boolean {
+  const base = declared.replace(/\(.*/, '').toUpperCase();
   const pattern = TYPE_MATCH[base] ?? new RegExp(`^${base}`, 'i');
   return pattern.test(reported);
+}
+
+/** Does a reported live column type satisfy the logical column for this dialect? */
+export function columnTypeMatches(dialect: DbDialect, expectedSqlType: string, reported: string): boolean {
+  if (dialect === 'sqlite') {
+    return sqliteAffinity(sqliteTypeOf(expectedSqlType)) === sqliteAffinity(reported);
+  }
+  return typeAccepts(expectedSqlType, reported);
 }
 
 /** The declared width of a column, used to keep a stored word inside it. */
@@ -232,6 +127,7 @@ function columnWidth(sqlType: string): number {
 /** What the boot drift check found, shaped for the console card (§14.7). */
 export interface DbDrift {
   ok: boolean;
+  /** Missing tables or columns, named `table` or `table.column`. */
   missing: string[];
   wrongType: string[];
   extra: string[];
@@ -244,12 +140,11 @@ export interface SnapshotRow {
   ts: number;
   seq: number;
   mode: SnapshotMode;
-  /** The promoted cells, in the order `valueColumns()` hands out. */
-  cells: QueryValues[];
+  cells: DbValue[];
   raw: string;
 }
 
-/** One queued row of the `event` table. */
+/** One queued row of the `event` table (telemetry stream events, not game-log records). */
 export interface EventRow {
   ts: number;
   session: number;
@@ -258,7 +153,7 @@ export interface EventRow {
   actor: string | null;
 }
 
-/** The event vocabulary the `event` table's `kind` column uses. */
+/** The event vocabulary the telemetry `event` table's `kind` column uses. */
 export const EVENT_KIND: Record<string, string> = {
   ACTOR_SPAWN: 'spawn',
   ACTOR_DEAD: 'death',
@@ -427,14 +322,22 @@ export class SessionAccumulator {
   }
 }
 
+const LOG_SESSION_COLUMNS = ['id', 'started_at', 'ended_at', 'origin', 'branch', 'record_count', 'damage_count', 'total_records'];
+const LOG_RECORD_COLUMNS = ['session_id', 'sequence', 'at', 'kind', 'label', 'text', 'source', 'mission', 'contract', 'objective'];
+const LOG_DAMAGE_COLUMNS = ['session_id', 'sequence', 'at', 'who', 'line'];
+
 export class DbWriter {
+  private readonly catalogue: Catalogue;
   private readonly columns: DbColumn[];
   private readonly options: DbOptions;
   private readonly logger: Logger;
   private readonly model: SchemaModel;
-  private connection: Connection | undefined = undefined;
+  private store: DbStore | undefined = undefined;
   private drift: DbDrift = { ok: false, missing: [], wrongType: [], extra: [], note: 'not opened' };
   private protoTagMatches = false;
+  private schemaTagMatches = false;
+  private schemaVersion: number | null = null;
+  private migrationNeeded = false;
   private sessionId: number | null = null;
   private startedAt = 0;
   private lastSampleAt = 0;
@@ -442,10 +345,14 @@ export class DbWriter {
   private queuedEvents: EventRow[] = [];
   private rowsWritten = 0;
   private failedWrites = 0;
+  private logRowsWritten = 0;
+  private logError: string | null = null;
+  private projection: Promise<void> = Promise.resolve();
   private accum: SessionAccumulator;
 
-  constructor(columns: DbColumn[], options: DbOptions, logger: Logger, model: SchemaModel) {
-    this.columns = columns;
+  constructor(catalogue: Catalogue, options: DbOptions, logger: Logger, model: SchemaModel) {
+    this.catalogue = catalogue;
+    this.columns = dbColumns(catalogue);
     this.options = options;
     this.logger = logger;
     this.model = model;
@@ -472,73 +379,202 @@ export class DbWriter {
 
   /** Whether the live tables are the shape this build was generated against. */
   get canWrite(): boolean {
-    return this.connection !== undefined && this.drift.ok && this.protoTagMatches;
+    return this.store !== undefined && this.drift.ok;
   }
 
   get detail(): DbDetail {
+    const ok = this.canWrite;
     return {
       enabled: true,
-      ok: this.drift.ok && this.protoTagMatches,
+      ok,
       missing: [...this.drift.missing, ...this.drift.wrongType],
-      migrate: this.drift.ok ? null : 'deploy/db-init.sql, or a numbered deploy/db-migrate-<n>.sql',
+      migrate: ok ? null : this.migrateHint(),
       rowsWritten: this.rowsWritten,
       note: this.drift.note,
+      driver: this.options.driver,
+      schemaVersion: this.schemaVersion,
+      logRowsWritten: this.logRowsWritten,
+      logError: this.logError,
     };
   }
 
-  /** Connect, read the live table shapes, and record what the `meta` table says the tags are. */
+  private migrateHint(): string {
+    if (this.options.driver === 'sqlite') {
+      if (this.migrationNeeded) return `deploy/db-migrate-${DB_SCHEMA_VERSION}.sqlite.sql (or delete the file and re-run npm run db-init)`;
+      return 'run `npm run db-init` to create or repair the SQLite file and schema';
+    }
+    if (this.migrationNeeded) return `deploy/db-migrate-${DB_SCHEMA_VERSION}.sql`;
+    return 'deploy/db-init.sql, or a numbered deploy/db-migrate-<n>.sql';
+  }
+
+  private q(name: string): string {
+    return (this.store?.dialect ?? this.options.store?.dialect ?? this.options.driver) === 'sqlite'
+      ? `"${name}"`
+      : `\`${name}\``;
+  }
+
+  /** Connect, read every required table's shape, and check the meta schema/proto pins. */
   async open(): Promise<DbDrift> {
-    const connection = (this.options.connection ?? createConnection)(this.connectionOptions());
-    // The probe reads through the same path as every other query, so the connection is live before
-    // the first read; on an unreadable table it is closed and left unset, which is what switches
-    // writes off.
-    this.connection = connection;
+    let store: DbStore;
     try {
-      const rows = await this.queryRows('SHOW COLUMNS OF snapshot', []);
-      this.drift = this.compareDrift(rows);
+      store = this.options.store ?? createDbStore({
+        driver: this.options.driver,
+        sqlitePath: this.options.sqlitePath,
+        connection: this.options.connection,
+        connectionOptions: this.options.driver === 'mariadb'
+          ? {
+              host: this.options.host ?? '127.0.0.1',
+              port: this.options.port ?? 3306,
+              database: this.options.name ?? 'sc_telemetry',
+              user: this.options.user ?? '',
+              password: this.options.password ?? '',
+              connectTimeout: 5000,
+            }
+          : undefined,
+        platform: this.options.platform,
+      });
     } catch (error) {
+      this.store = undefined;
       this.drift = {
         ok: false,
         missing: [],
         wrongType: [],
         extra: [],
-        note: `snapshot table unreadable (${messageOf(error)}); the app never creates tables`,
+        note: `${messageOf(error)}; the app never creates tables`,
       };
-      this.connection = undefined;
-      connection.end();
       return this.drift;
     }
+    this.store = store;
+
+    // A connection failure is not a missing table: close it and report the unreadable database.
     try {
-      const meta = await this.queryRows('SELECT schema_tag, proto_tag FROM meta', []);
-      if (meta.length === 0) {
-        await this.queryHeader('INSERT INTO meta (schema_tag, proto_tag, created_at) VALUES (?, ?, ?)', [
-          DB_SCHEMA_TAG,
-          DB_PROTO_TAG,
-          Date.now(),
-        ]);
-        this.protoTagMatches = true;
-      } else {
-        const tag = String(meta[0].proto_tag ?? '');
-        this.protoTagMatches = tag === DB_PROTO_TAG;
-        if (!this.protoTagMatches) {
-          this.drift.note = `tables were built at proto_tag ${tag || 'unset'}, this build is ${DB_PROTO_TAG}`;
+      await store.query('SELECT 1', []);
+    } catch (error) {
+      await store.close().catch(() => undefined);
+      this.store = undefined;
+      this.drift = {
+        ok: false,
+        missing: [],
+        wrongType: [],
+        extra: [],
+        note: `${messageOf(error)}; the app never creates tables`,
+      };
+      return this.drift;
+    }
+
+    const missing: string[] = [];
+    const wrongType: string[] = [];
+    const extra: string[] = [];
+    const noteParts: string[] = [];
+    const tableColumns = new Map<string, DbColumnInfo[]>();
+
+    for (const table of requiredTables()) {
+      let liveColumns: DbColumnInfo[] = [];
+      try {
+        liveColumns = await store.describeColumns(table);
+      } catch {
+        liveColumns = [];
+      }
+      tableColumns.set(table, liveColumns);
+      if (liveColumns.length === 0) {
+        missing.push(table);
+        continue;
+      }
+      const live = new Map<string, string>();
+      for (const column of liveColumns) live.set(column.name, column.type);
+      const expected = expectedColumnsFor(table, this.catalogue);
+      for (const column of expected) {
+        const reported = live.get(column.name);
+        if (reported === undefined) {
+          missing.push(`${table}.${column.name}`);
+          continue;
+        }
+        if (!columnTypeMatches(store.dialect, column.sqlType, reported)) {
+          wrongType.push(`${table}.${column.name}`);
         }
       }
-    } catch (error) {
-      this.protoTagMatches = false;
-      this.drift.note = `meta table unreadable (${messageOf(error)})`;
+      const expectedNames = new Set(expected.map((column) => column.name));
+      for (const name of live.keys()) {
+        if (!expectedNames.has(name)) extra.push(`${table}.${name}`);
+      }
     }
-    await this.prune();
+
+    const metaColumns = tableColumns.get('meta') ?? [];
+    const metaPresent = metaColumns.length > 0;
+    const metaComplete = metaPresent && !missing.some((name) => name === 'meta' || name.startsWith('meta.'));
+    let metaReadable = true;
+    if (metaComplete) {
+      try {
+        const rows = await store.query('SELECT schema_tag, proto_tag, schema_version FROM meta LIMIT 1', []);
+        if (rows.length === 0) {
+          if (missing.length === 0 && wrongType.length === 0) {
+            await store.execute(
+              'INSERT INTO meta (schema_tag, proto_tag, created_at, schema_version) VALUES (?, ?, ?, ?)',
+              [DB_SCHEMA_TAG, DB_PROTO_TAG, Date.now(), DB_SCHEMA_VERSION],
+            );
+            this.schemaTagMatches = true;
+            this.protoTagMatches = true;
+            this.schemaVersion = DB_SCHEMA_VERSION;
+          } else {
+            this.schemaVersion = null;
+            noteParts.push('meta has no schema row; run the init or migration after fixing the table shapes');
+          }
+        } else {
+          const row = rows[0];
+          const schemaTag = String(row.schema_tag ?? '');
+          const protoTag = String(row.proto_tag ?? '');
+          this.schemaTagMatches = schemaTag === DB_SCHEMA_TAG;
+          this.protoTagMatches = protoTag === DB_PROTO_TAG;
+          const version = Number(row.schema_version);
+          this.schemaVersion = Number.isFinite(version) ? version : null;
+          if (!this.schemaTagMatches) noteParts.push(`tables were built for schema_tag ${schemaTag || 'unset'}, this build is ${DB_SCHEMA_TAG}`);
+          if (!this.protoTagMatches) noteParts.push(`tables were built at proto_tag ${protoTag || 'unset'}, this build is ${DB_PROTO_TAG}`);
+          if (this.schemaVersion !== DB_SCHEMA_VERSION) {
+            noteParts.push(`schema_version is ${this.schemaVersion ?? 'unset'}, this build needs ${DB_SCHEMA_VERSION}`);
+          }
+        }
+      } catch (error) {
+        metaReadable = false;
+        noteParts.push(`meta table unreadable (${messageOf(error)})`);
+      }
+    } else if (metaPresent) {
+      // A version 1 database has meta without schema_version: it needs the numbered migration.
+      this.schemaVersion = 1;
+      noteParts.push(`meta.schema_version is missing (schema version 1; this build needs ${DB_SCHEMA_VERSION})`);
+    } else {
+      noteParts.push('meta table is missing');
+    }
+
+    this.migrationNeeded = missing.some((name) => name.startsWith('log_session') || name.startsWith('log_record') || name.startsWith('log_damage'))
+      || missing.some((name) => name === 'meta.schema_version')
+      || (this.schemaVersion !== null && this.schemaVersion < DB_SCHEMA_VERSION);
+    const columnsOk = missing.length === 0 && wrongType.length === 0;
+    const pinsOk = metaReadable && this.schemaTagMatches && this.protoTagMatches && this.schemaVersion === DB_SCHEMA_VERSION;
+    const ok = columnsOk && pinsOk;
+    const noteLines: string[] = [];
+    if (!columnsOk) {
+      noteLines.push(`required schema version ${DB_SCHEMA_VERSION} does not match (${missing.length} missing, ${wrongType.length} wrong type); the app never creates or alters tables`);
+    }
+    if (noteParts.length > 0) noteLines.push(...noteParts);
+    this.drift = {
+      ok,
+      missing,
+      wrongType,
+      extra,
+      note: noteLines.join('; '),
+    };
+    if (ok) await this.prune();
     return this.drift;
   }
 
   /** Start a connected run. The row is opened with NULLs and aggregated at close (§14). */
   async openSession(startedAt: number): Promise<void> {
-    if (!this.canWrite) return;
+    if (!this.canWrite || this.store === undefined) return;
     try {
-      const result = await this.queryHeader('INSERT INTO session (started_at) VALUES (?)', [startedAt]);
+      const result = await this.store.execute('INSERT INTO session (started_at) VALUES (?)', [startedAt]);
       this.sessionId = Number(result.insertId);
       this.startedAt = startedAt;
+      this.lastSampleAt = 0;
       this.accum = new SessionAccumulator(this.model);
     } catch (error) {
       this.logger.warn('db', 'session open failed', messageOf(error));
@@ -552,7 +588,7 @@ export class DbWriter {
     if (snapshot.receivedAt - this.lastSampleAt < this.options.sampleMs) return;
     this.lastSampleAt = snapshot.receivedAt;
     const ts = snapshot.gameTimeUnixMs ?? snapshot.universeTimeMs;
-    const cells: QueryValues[] = [];
+    const cells: DbValue[] = [];
     for (const column of this.valueColumns) {
       cells.push(this.cellFor(column, snapshot.values[column.field ?? ''] ?? null));
     }
@@ -578,22 +614,31 @@ export class DbWriter {
     await this.flushEvents();
   }
 
+  private async insertIgnoreChunked(table: string, columns: string[], rows: DbValue[][]): Promise<number> {
+    const store = this.store;
+    if (store === undefined || rows.length === 0) return 0;
+    const perChunk = Math.max(1, Math.floor(400 / Math.max(1, columns.length)));
+    let total = 0;
+    for (let at = 0; at < rows.length; at += perChunk) {
+      total += await store.insertIgnore(table, columns, rows.slice(at, at + perChunk));
+    }
+    return total;
+  }
+
   async flushSnapshots(): Promise<void> {
-    if (this.connection === undefined || this.queued.length === 0) return;
+    if (this.store === undefined || this.queued.length === 0) return;
     const batch = this.queued;
     this.queued = [];
-    const names = this.columns.map((column) => `\`${column.name}\``).join(', ');
-    const group = `(${this.columns.map(() => '?').join(', ')})`;
-    const groups = batch.map(() => group).join(', ');
-    const values: QueryValues[] = [];
+    const names = this.columns.map((column) => column.name);
+    const rows: DbValue[][] = [];
     for (const row of batch) {
-      values.push(row.session, row.ts, row.seq, row.mode);
+      const values: DbValue[] = [row.session, row.ts, row.seq, row.mode];
       for (const cell of row.cells) values.push(cell);
       values.push(row.raw);
+      rows.push(values);
     }
     try {
-      const result = await this.queryHeader(`INSERT IGNORE INTO snapshot (${names}) VALUES ${groups}`, values);
-      this.rowsWritten += Number(result.affectedRows);
+      this.rowsWritten += await this.insertIgnoreChunked('snapshot', names, rows);
     } catch (error) {
       this.failedWrites += 1;
       this.logger.warn('db', 'snapshot batch failed', messageOf(error));
@@ -601,14 +646,13 @@ export class DbWriter {
   }
 
   async flushEvents(): Promise<void> {
-    if (this.connection === undefined || this.queuedEvents.length === 0) return;
+    if (this.store === undefined || this.queuedEvents.length === 0) return;
     const batch = this.queuedEvents;
     this.queuedEvents = [];
-    const values: QueryValues[] = [];
-    for (const row of batch) values.push(row.ts, row.session, row.kind, row.actor);
-    const groups = batch.map(() => '(?, ?, ?, ?)').join(', ');
+    const rows: DbValue[][] = [];
+    for (const row of batch) rows.push([row.ts, row.session, row.kind, row.actor]);
     try {
-      await this.queryHeader(`INSERT IGNORE INTO event (ts_ms, session_id, kind, actor) VALUES ${groups}`, values);
+      await this.insertIgnoreChunked('event', ['ts_ms', 'session_id', 'kind', 'actor'], rows);
     } catch (error) {
       this.failedWrites += 1;
       this.logger.warn('db', 'event batch failed', messageOf(error));
@@ -617,7 +661,7 @@ export class DbWriter {
 
   /** Aggregate the run into its `session` row. Idempotent: a closed session is not reopened. */
   async closeSession(endedAt: number): Promise<void> {
-    if (this.connection === undefined || this.sessionId === null) return;
+    if (this.store === undefined || this.sessionId === null) return;
     const summary = this.accum.finish(endedAt, this.startedAt);
     const names = [
       'ended_at',
@@ -635,10 +679,10 @@ export class DbWriter {
       'ship_name',
       'systems_visited',
     ];
-    const set = names.map((name) => `\`${name}\` = ?`).join(', ');
+    const set = names.map((name) => `${this.q(name)} = ?`).join(', ');
     try {
-      await this.queryHeader(
-        `UPDATE session SET ${set} WHERE id = ?`,
+      await this.store.execute(
+        `UPDATE ${this.q('session')} SET ${set} WHERE ${this.q('id')} = ?`,
         [
           summary.endedAt,
           summary.durationS,
@@ -663,17 +707,140 @@ export class DbWriter {
     this.sessionId = null;
   }
 
-  /** Drop rows older than `pruneDays`. Explicit, so retention is visible in the shipped SQL. */
+  /** Drop rows older than `pruneDays`, children before parents for the log foreign keys. */
   async prune(): Promise<void> {
-    if (this.connection === undefined || this.options.pruneDays <= 0) return;
+    if (this.store === undefined || this.options.pruneDays <= 0) return;
     const cutoff = Date.now() - this.options.pruneDays * 86_400_000;
-    for (const table of ['snapshot', 'event']) {
+    const statements: Array<{ table: string; sql: string }> = [
+      { table: 'log_damage', sql: 'DELETE FROM log_damage WHERE at < ?' },
+      { table: 'log_record', sql: 'DELETE FROM log_record WHERE at < ?' },
+      { table: 'log_session', sql: 'DELETE FROM log_session WHERE ended_at IS NOT NULL AND ended_at < ?' },
+      { table: 'snapshot', sql: 'DELETE FROM snapshot WHERE ts_ms < ?' },
+      { table: 'event', sql: 'DELETE FROM event WHERE ts_ms < ?' },
+    ];
+    for (const entry of statements) {
       try {
-        await this.queryHeader(`DELETE FROM ${table} WHERE ts_ms < ?`, [cutoff]);
+        await this.store.execute(entry.sql, [cutoff]);
       } catch (error) {
-        this.logger.warn('db', `prune of ${table} failed`, messageOf(error));
+        this.logger.warn('db', `prune of ${entry.table} failed`, messageOf(error));
       }
     }
+  }
+
+  private async upsertLogSession(store: DbStore, session: LogSessionSummary): Promise<number> {
+    const values: DbValue[] = [
+      session.id,
+      session.startedAt,
+      session.endedAt,
+      session.origin === '' ? null : session.origin,
+      session.branch === '' ? null : session.branch.slice(0, 64),
+      session.recordCount,
+      session.damageCount,
+      session.totalRecords,
+    ];
+    const inserted = await store.insertIgnore('log_session', LOG_SESSION_COLUMNS, [values]);
+    await store.execute(
+      `UPDATE ${this.q('log_session')} SET ${this.q('ended_at')} = ?, ${this.q('origin')} = ?, ${this.q('branch')} = ?, ${this.q('record_count')} = ?, ${this.q('damage_count')} = ?, ${this.q('total_records')} = ? WHERE ${this.q('id')} = ?`,
+      [session.endedAt, session.origin === '' ? null : session.origin, session.branch === '' ? null : session.branch.slice(0, 64), session.recordCount, session.damageCount, session.totalRecords, session.id],
+    );
+    return inserted;
+  }
+
+  private logRecordRow(record: ArchivedRecord): DbValue[] {
+    if (record.type === 'feed') {
+      const optional = (value: string, width: number): string | null => value === '' ? null : value.slice(0, width);
+      return [
+        record.session,
+        record.sequence,
+        record.at,
+        record.kind.slice(0, 32),
+        optional(record.label, 255),
+        record.text === '' ? null : record.text,
+        optional(record.source, 32),
+        optional(record.mission, 64),
+        optional(record.contract, 64),
+        optional(record.objective, 80),
+      ];
+    }
+    return [record.session, record.sequence, record.at, record.who, record.line === '' ? null : record.line];
+  }
+
+  private enqueueProjection(work: () => Promise<void>): Promise<void> {
+    const run = this.projection.then(work, work);
+    this.projection = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private noteLogFailure(error: unknown): void {
+    this.logError = messageOf(error);
+    this.logger.warn('db', 'game-log projection failed; the archive file is safe', this.logError);
+  }
+
+  /**
+   * Backfill the archive's sessions and records on DB startup, insert-ignore idempotently. The
+   * caller subscribes to new archive changes separately; this method is safe to run again.
+   */
+  async backfillArchive(archive: LogArchive): Promise<void> {
+    if (!this.canWrite || this.store === undefined) return;
+    const sessions = archive.allSessions();
+    const records = archive.allRecords();
+    try {
+      await this.enqueueProjection(async () => {
+        const store = this.store;
+        if (store === undefined) return;
+        await store.transaction(async () => {
+          let added = 0;
+          const sessionRows = sessions.map((session) => [
+            session.id,
+            session.startedAt,
+            session.endedAt,
+            session.origin === '' ? null : session.origin,
+            session.branch === '' ? null : session.branch.slice(0, 64),
+            session.recordCount,
+            session.damageCount,
+            session.totalRecords,
+          ] as DbValue[]);
+          added += await this.insertIgnoreChunked('log_session', LOG_SESSION_COLUMNS, sessionRows);
+          for (const session of sessions) await this.upsertLogSession(store, session);
+          const feedRows: DbValue[][] = [];
+          const damageRows: DbValue[][] = [];
+          for (const record of records) {
+            if (record.type === 'feed') feedRows.push(this.logRecordRow(record));
+            else damageRows.push(this.logRecordRow(record));
+          }
+          added += await this.insertIgnoreChunked('log_record', LOG_RECORD_COLUMNS, feedRows);
+          added += await this.insertIgnoreChunked('log_damage', LOG_DAMAGE_COLUMNS, damageRows);
+          this.logRowsWritten += added;
+          this.logError = null;
+        });
+      });
+    } catch (error) {
+      this.noteLogFailure(error);
+    }
+  }
+
+  /** Follow one new archive change (a session summary or one newly appended record). */
+  projectArchiveChange(change: ArchiveChange): void {
+    if (!this.canWrite || this.store === undefined) return;
+    void this.enqueueProjection(async () => {
+      const store = this.store;
+      if (store === undefined) return;
+      await store.transaction(async () => {
+        let added = await this.upsertLogSession(store, change.session);
+        if (change.record !== undefined) {
+          const table = change.record.type === 'feed' ? 'log_record' : 'log_damage';
+          const columns = table === 'log_record' ? LOG_RECORD_COLUMNS : LOG_DAMAGE_COLUMNS;
+          added += await store.insertIgnore(table, columns, [this.logRecordRow(change.record)]);
+        }
+        this.logRowsWritten += added;
+        this.logError = null;
+      });
+    }).catch((error) => this.noteLogFailure(error));
+  }
+
+  /** Wait for queued log projections, so tests and shutdown can observe their result. */
+  async flushProjection(): Promise<void> {
+    await this.projection;
   }
 
   /** A bucketed sparkline for one promoted column, oldest first. */
@@ -682,10 +849,11 @@ export class DbWriter {
     if (found === undefined || found.field === null) {
       throw new Error(`db: ${column} is not a trendable column`);
     }
+    if (this.store === undefined) throw new Error('db: not connected');
     const to = Date.now();
     const from = to - seconds * 1000;
-    const rows = await this.queryRows(
-      `SELECT ts_ms, \`${column}\` FROM snapshot WHERE ts_ms >= ? AND ts_ms <= ? ORDER BY ts_ms ASC`,
+    const rows = await this.store.query(
+      `SELECT ts_ms, ${this.q(column)} FROM snapshot WHERE ts_ms >= ? AND ts_ms <= ? ORDER BY ts_ms ASC`,
       [from, to],
     );
     const ts: number[] = [];
@@ -720,9 +888,9 @@ export class DbWriter {
 
   /** Closed runs, newest first, straight from the `session` table (§14.4). */
   async sessions(limit: number): Promise<SessionRow[]> {
-    if (this.connection === undefined) return [];
-    const rows = await this.queryRows(
-      `SELECT id, started_at, ended_at, duration_s, distance_travelled_m, qt_jumps, qt_seconds, credits_delta, deaths, revives, max_g, max_speed_kmh, min_hull, end_hull, ship_name, systems_visited FROM session ORDER BY started_at DESC LIMIT ?`,
+    if (this.store === undefined) return [];
+    const rows = await this.store.query(
+      `SELECT id, started_at, ended_at, duration_s, distance_travelled_m, qt_jumps, qt_seconds, credits_delta, deaths, revives, max_g, max_speed_kmh, min_hull, end_hull, ship_name, systems_visited FROM ${this.q('session')} ORDER BY started_at DESC LIMIT ?`,
       [Math.max(1, Math.min(100, limit))],
     );
     const found: SessionRow[] = [];
@@ -751,10 +919,10 @@ export class DbWriter {
 
   /** One run's totals over a window, summed across the `session` rows inside it (§14.4). */
   async summary(seconds: number): Promise<WindowSummary | null> {
-    if (this.connection === undefined) return null;
+    if (this.store === undefined) return null;
     const from = Date.now() - seconds * 1000;
-    const rows = await this.queryRows(
-      `SELECT started_at, duration_s, distance_travelled_m, qt_jumps, qt_seconds, credits_delta, deaths, revives, max_g, max_speed_kmh FROM session WHERE started_at >= ?`,
+    const rows = await this.store.query(
+      `SELECT started_at, duration_s, distance_travelled_m, qt_jumps, qt_seconds, credits_delta, deaths, revives, max_g, max_speed_kmh FROM ${this.q('session')} WHERE started_at >= ?`,
       [from],
     );
     if (rows.length === 0) return null;
@@ -792,52 +960,22 @@ export class DbWriter {
   }
 
   async close(): Promise<void> {
-    if (this.connection === undefined) return;
-    const connection = this.connection;
-    this.connection = undefined;
+    const store = this.store;
+    if (store === undefined) return;
     await this.flush();
-    connection.end();
+    await this.projection;
+    this.store = undefined;
+    await store.close();
   }
 
-  connectionOptions(): ConnectionOptions {
-    return {
-      host: this.options.host,
-      port: this.options.port,
-      database: this.options.name,
-      user: this.options.user,
-      password: this.options.password,
-      connectTimeout: 5000,
-    };
-  }
-
-  /** Live `SHOW COLUMNS` against the generated list: names, and types that no longer match. */
-  compareDrift(rows: RowDataPacket[]): DbDrift {
-    const live = new Map<string, string>();
-    for (const row of rows) live.set(String(row.Field), String(row.Type));
-    const missing: string[] = [];
-    const wrongType: string[] = [];
-    for (const column of this.columns) {
-      const reported = live.get(column.name);
-      if (reported === undefined) {
-        missing.push(column.name);
-        continue;
-      }
-      if (!typeAccepts(column.sqlType, reported)) wrongType.push(column.name);
-    }
-    const expected = new Set(this.columns.map((column) => column.name));
-    const extra = [...live.keys()].filter((name) => !expected.has(name)).sort();
-    const ok = missing.length === 0 && wrongType.length === 0;
-    return {
-      ok,
-      missing,
-      wrongType,
-      extra,
-      note: ok ? '' : `snapshot table does not match the shipped SQL: ${missing.length + wrongType.length} column(s)`,
-    };
+  /** Run a read query through the store; used by probe/prune scripts. */
+  async queryRows(sql: string, values: DbValue[] = []): Promise<Record<string, unknown>[]> {
+    if (this.store === undefined) throw new Error('db: not connected');
+    return this.store.query(sql, values);
   }
 
   /** The value to store for one catalogue field, or `null` when there is nothing to store. */
-  cellFor(column: DbColumn, value: RawValue): QueryValues {
+  cellFor(column: DbColumn, value: RawValue): DbValue {
     if (value === null || value === undefined) return null;
     if (typeof value === 'boolean') return value ? 1 : 0;
     if (typeof value === 'number') {
@@ -853,33 +991,5 @@ export class DbWriter {
       return text.length > width ? text.slice(0, width) : text;
     }
     return null;
-  }
-
-  async queryRows(sql: string, values: QueryValues): Promise<RowDataPacket[]> {
-    const connection = this.connection;
-    if (connection === undefined) throw new Error('db: not connected');
-    return new Promise((ok, fail) => {
-      connection.query(sql, values, (error: QueryError | null, result: RowDataPacket[]) => {
-        if (error !== null) {
-          fail(error);
-          return;
-        }
-        ok(result);
-      });
-    });
-  }
-
-  async queryHeader(sql: string, values: QueryValues): Promise<ResultSetHeader> {
-    const connection = this.connection;
-    if (connection === undefined) throw new Error('db: not connected');
-    return new Promise((ok, fail) => {
-      connection.query(sql, values, (error: QueryError | null, result: ResultSetHeader) => {
-        if (error !== null) {
-          fail(error);
-          return;
-        }
-        ok(result);
-      });
-    });
   }
 }

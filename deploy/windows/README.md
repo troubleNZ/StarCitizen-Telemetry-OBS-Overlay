@@ -83,8 +83,10 @@ leaves the game PC. Run, on this machine, in the repo root:
 npm run consent-reset
 ```
 
-It prints the question verbatim and writes the answer into `data\consent.json` at
-`0600`, recording the target address it was agreed against. `npm run consent-reset -- --clear`
+It prints the question verbatim and writes the answer into `data\consent.json` under your
+user data folder (Windows does not use POSIX `0600` bits; the app relies on that folder's own
+protection rather than claiming an ACL it did not set), recording the target address it was
+agreed against. `npm run consent-reset -- --clear`
 takes the answer back — the `--` is what forwards the flag through npm. Changing
 `BRIDGE_TARGET_URL` does **not** silently re-prompt: the bridge still pushes under the old
 record but warns at boot, naming both the agreed target and the new one and telling you to
@@ -100,9 +102,16 @@ streaming PC of the split branch. It is the same shape as
 `bridge.cmd`: one `cd` line at the top to edit, then it refuses if that folder is not the repo,
 refuses if this box's Node is older than 24, installs the app's dependencies the **first time
 only**, and runs `npm run dev`. From a terminal it takes the words `run` for one pass without
-watching, and `test` for the suite, which opens neither network nor MariaDB. What its server
-prints once it is up are the overlay and console addresses — the browser source points at the
-first. Its `.env` keys are the app's, in the main README's Installation option; **never** put
+watching, and `test` for the suite, which opens neither network nor MariaDB. Once it is up the
+app **opens the console and the wall in your browser** — Windows asks `start` to do it, and the
+browser is handed the same addresses the console hands out, each with its own token inside it,
+so nothing has to be copied out of a window you cannot scroll. `OPEN_PAGES=none`, `control` or
+`overlay` in `.env` picks which pages that launch opens — or the **Open in browser** card on the
+console's Settings tab moves it for the next launch, since this session's browser was already
+asked for — and `BROWSER_OPENER=` names a different program. **With no page tokens in `.env`
+nothing opens** and the app says to add them there first — so a double-click that shows no
+browser is a file to edit, not a browser to find. The browser source points at the wall either
+way. Its `.env` keys are the app's, in the main README's Installation option; **never** put
 `DB_PASSWORD`, `DB_USER` or `DB_NAME` on a box that only runs the bridge.
 
 ## Keeping it running

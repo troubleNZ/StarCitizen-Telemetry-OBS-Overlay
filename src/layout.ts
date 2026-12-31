@@ -17,8 +17,19 @@ export const VIEWPORT_HEIGHT = 1080;
 /** The shipped default: 70 px cells, a full L, 42 painted cells = 9.92 % of the frame (§6 C). */
 export const DEFAULT_CELL = 70;
 
+/** The coverage cap's one home: whole percentages of the frame, 10..50, default 10. */
+export const COVERAGE_MIN = 10;
+export const COVERAGE_MAX = 50;
+export const COVERAGE_DEFAULT = 10;
+
 /** The cap the user set, as a fraction of the viewable area. */
-export const COVERAGE_CAP = 0.1;
+export const COVERAGE_CAP = COVERAGE_DEFAULT / 100;
+
+/** The large-stick panel's one home: whole percentages, 100..200 in steps of 5, default 100. */
+export const HOTAS_SCALE_MIN = 100;
+export const HOTAS_SCALE_MAX = 200;
+export const HOTAS_SCALE_STEP = 5;
+export const HOTAS_SCALE_DEFAULT = 100;
 
 /** The cell sizes the console's slider offers. */
 export const CELL_MIN = 50;
@@ -83,6 +94,24 @@ export interface Layout {
    * is shown as a warning rather than a refusal, so the console can grow past the shipped ~42 cells.
    */
   maxSlots?: number;
+  /**
+   * How large the wall's `sticks` cells draw, as a whole percentage of their 2x2 base (100..200,
+   * step 5). Omitted in JSON at the shipped 100, so existing layout documents do not churn.
+   */
+  hotasScale?: number;
+}
+
+/** The reserved cell side a 2x2 `sticks` panel needs at the given scale. */
+export function hotasSlotSide(scale = HOTAS_SCALE_DEFAULT): number {
+  return Math.ceil((2 * scale) / 100);
+}
+
+/** Whether a value is a scale this build accepts: whole percent 100..200, in steps of 5. */
+export function isHotasScale(value: number): boolean {
+  return Number.isInteger(value)
+    && value >= HOTAS_SCALE_MIN
+    && value <= HOTAS_SCALE_MAX
+    && (value - HOTAS_SCALE_MIN) % HOTAS_SCALE_STEP === 0;
 }
 
 /** A cell of the grid, as the key of a painted-cell set. */
@@ -125,6 +154,8 @@ export function layoutErrors(layout: Layout, grid: Grid, panels: Record<string, 
     errors.push(`layout slot limit ${layout.maxSlots} must be a positive whole number`);
   }
   const painted = new Map<string, Slot>();
+  const sticksScale = layout.hotasScale ?? HOTAS_SCALE_DEFAULT;
+  const sticksSide = hotasSlotSide(sticksScale);
   for (const slot of layout.slots) {
     const [width, height] = slot.span;
     if (width < 1 || height < 1) errors.push(`slot at (${slot.col},${slot.row}) spans ${width}x${height}: a span must be at least 1x1`);
@@ -141,6 +172,9 @@ export function layoutErrors(layout: Layout, grid: Grid, panels: Record<string, 
     }
     for (const id of Object.values(slot.variants)) {
       if (panels[id] === undefined) errors.push(`slot at (${slot.col},${slot.row}) paints ${id}, which is not a panel`);
+      if (id === 'sticks' && (width !== sticksSide || height !== sticksSide)) {
+        errors.push(`slot at (${slot.col},${slot.row}) paints sticks and must span ${sticksSide}x${sticksSide} at ${sticksScale}%`);
+      }
     }
   }
   return errors;
@@ -159,6 +193,10 @@ export interface Coverage {
   fraction: number;
   /** The configured percentage cap, as a fraction of the viewable area. */
   cap: number;
+  /** The cap bounds and default, in whole percent, so the console needs no hard-coded numbers. */
+  minPercent: number;
+  maxPercent: number;
+  defaultPercent: number;
   /** Whether the layout is within the percentage cap. */
   withinCap: boolean;
   /** How much of the percentage cap is left, as a fraction, negative when over. */
@@ -187,6 +225,9 @@ export function coverage(layout: Layout, width = VIEWPORT_WIDTH, height = VIEWPO
     paintedPx,
     fraction,
     cap,
+    minPercent: COVERAGE_MIN,
+    maxPercent: COVERAGE_MAX,
+    defaultPercent: COVERAGE_DEFAULT,
     withinCap,
     headroom: cap - fraction,
     slots,
@@ -466,12 +507,21 @@ export function parseLayout(text: string): Layout {
     }
     maxSlots = rawMaxSlots;
   }
+  const rawHotasScale = record.hotasScale;
+  let hotasScale: number | undefined;
+  if (rawHotasScale !== undefined && rawHotasScale !== null) {
+    if (typeof rawHotasScale !== 'number' || !isHotasScale(rawHotasScale)) {
+      throw new TypeError(`layout hotasScale must be a whole percent from ${HOTAS_SCALE_MIN} to ${HOTAS_SCALE_MAX} in steps of ${HOTAS_SCALE_STEP}`);
+    }
+    if (rawHotasScale !== HOTAS_SCALE_DEFAULT) hotasScale = rawHotasScale;
+  }
   return {
     cell,
     preset: typeof preset === 'string' ? preset : 'custom',
     slots,
     anchor,
     ...(maxSlots === undefined ? {} : { maxSlots }),
+    ...(hotasScale === undefined ? {} : { hotasScale }),
   };
 }
 
@@ -491,6 +541,74 @@ export function layoutJson(layout: Layout): string {
     // The shipped corner is left out of the JSON so the committed default stays readable.
     ...(layout.anchor === undefined || layout.anchor === 'top-right' ? {} : { anchor: layout.anchor }),
     ...(layout.maxSlots === undefined ? {} : { maxSlots: layout.maxSlots }),
+    ...(layout.hotasScale === undefined || layout.hotasScale === HOTAS_SCALE_DEFAULT ? {} : { hotasScale: layout.hotasScale }),
   };
   return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+/**
+ * Resize every `sticks` slot to the footprint a new scale needs, anchored at its current top-left.
+ * All-or-nothing: if any resized slot would leave the grid, overlap another panel, or push the
+ * layout over the coverage cap, nothing changes and the reason names the blocking panel or cap.
+ */
+export type HotasResizeResult = { ok: true; layout: Layout } | { ok: false; error: string };
+
+export function resizeHotasSlots(layout: Layout, scale: number, panels: PanelDef[], cap = COVERAGE_CAP): HotasResizeResult {
+  if (!isHotasScale(scale)) {
+    return { ok: false, error: `HOTAS scale must be a whole percent from ${HOTAS_SCALE_MIN} to ${HOTAS_SCALE_MAX} in steps of ${HOTAS_SCALE_STEP}` };
+  }
+  const grid = layoutGrid(layout);
+  const side = hotasSlotSide(scale);
+  const isSticks = (slot: Slot): boolean => slot.variants.ship === 'sticks' || slot.variants.foot === 'sticks';
+  const slots = layout.slots.map((slot) => {
+    if (!isSticks(slot)) return { ...slot, span: [slot.span[0], slot.span[1]] as Span };
+    return { ...slot, span: [side, side] as Span };
+  });
+  for (let index = 0; index < layout.slots.length; index += 1) {
+    const original = layout.slots[index];
+    if (!isSticks(original)) continue;
+    const resized = slots[index];
+    if (resized.col + side > grid.cols || resized.row + side > grid.rows) {
+      return { ok: false, error: `the sticks panel at cell (${resized.col},${resized.row}) needs a ${side}x${side} slot at ${scale}%, which hangs off the ${grid.cols}x${grid.rows} grid` };
+    }
+  }
+  const owner: number[] = new Array(grid.cols * grid.rows).fill(-1);
+  for (let index = 0; index < slots.length; index += 1) {
+    const slot = slots[index];
+    for (const key of slotCells(slot)) {
+      const [col, row] = key.split(',').map(Number);
+      const at = row * grid.cols + col;
+      const previousIndex = owner[at];
+      if (previousIndex >= 0 && previousIndex !== index) {
+        const sticksHere = isSticks(layout.slots[index]);
+        const sticksPrev = isSticks(layout.slots[previousIndex]);
+        if (sticksHere && sticksPrev) {
+          return { ok: false, error: `the sticks panels at cells (${layout.slots[previousIndex].col},${layout.slots[previousIndex].row}) and (${layout.slots[index].col},${layout.slots[index].row}) overlap when resized to ${side}x${side} at ${scale}%` };
+        }
+        if (sticksHere) {
+          const blocker = layout.slots[previousIndex];
+          const blockerName = blocker.variants.ship || blocker.variants.foot || 'empty slot';
+          return { ok: false, error: `the sticks panel at cell (${slots[index].col},${slots[index].row}) resized to ${side}x${side} at ${scale}% would overlap ${blockerName} at cell (${blocker.col},${blocker.row})` };
+        }
+        if (sticksPrev) {
+          const blocker = layout.slots[index];
+          const blockerName = blocker.variants.ship || blocker.variants.foot || 'empty slot';
+          return { ok: false, error: `the sticks panel at cell (${slots[previousIndex].col},${slots[previousIndex].row}) resized to ${side}x${side} at ${scale}% would overlap ${blockerName} at cell (${blocker.col},${blocker.row})` };
+        }
+        return { ok: false, error: `layout slots at (${layout.slots[previousIndex].col},${layout.slots[previousIndex].row}) and (${layout.slots[index].col},${layout.slots[index].row}) overlap` };
+      }
+      owner[at] = index;
+    }
+  }
+  const next: Layout = {
+    ...layout,
+    slots,
+    ...(scale === HOTAS_SCALE_DEFAULT ? { hotasScale: undefined } : { hotasScale: scale }),
+  };
+  if (next.hotasScale === undefined) delete next.hotasScale;
+  const problem = layoutProblem(next, panels, cap);
+  if (problem !== null) {
+    return { ok: false, error: `the sticks panel at ${scale}% (${side}x${side}) was refused: ${problem}` };
+  }
+  return { ok: true, layout: next };
 }

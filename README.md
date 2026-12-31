@@ -1,10 +1,20 @@
 # StarCitizen-Telemetry-OBS-Overlay
 A typescript driven webpage service for loading as a browsersource in OBS Studio either on the gaming machine, OR on a streaming PC - delivering live game telemetry directly to twitch or youtube
 
+<<<<<<< Updated upstream
 Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — i found that if you play in VR, or just want the visor off, and use a streamdeck or xeneon edge for telemetry, and you also broadcast, you need something else.
 
 I present to you an OBS overlay that provides ship and suit instruments, positions, vitals, power, quantum-travel state, hull condition — drawn as a band
 of glowing square panels in a 1920×1080 OBS browser source, for broadcasting to Twitch, Youtube, etc.
+=======
+Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — i found that
+if you play in VR, or just want the visor off, and use a streamdeck or xeneon edge for telemetry,
+and you also broadcast, you need something else.
+
+I present to you an OBS overlay that provides ship and suit instruments, positions, vitals, power,
+quantum-travel state, hull condition — drawn as a band of glowing square panels in a 1920×1080 OBS
+browser source, for broadcasting to Twitch, Youtube, etc.
+>>>>>>> Stashed changes
 
 A console page chooses which panels are on the wall, where they sit, and how big they are; 142 telemetry readings are catalogued, and the ones
 you choose are painted onto the transparent wall grid.
@@ -14,7 +24,11 @@ stays off — and while inspired by the elgato plugin, it needs no Stream Deck. 
 The default configuration is not hooked into live chat, but future iterations may include those features.
 
 Download it from [https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases/](https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases/);
+<<<<<<< Updated upstream
 the published release is **v1.0.0**. The console names the build you are running and tells you
+=======
+the published release is **v1.1.0**. The console names the build you are running and tells you
+>>>>>>> Stashed changes
 when a newer one is published — see [Versions and updates](#versions-and-updates).
 
 ---
@@ -122,20 +136,47 @@ the middle of the frame clear. Every example here uses `PORT=3500`; the app's ow
 The wall's shape comes from `LAYOUT=` in `.env` or from the console editor, which wins once it
 has saved. `L-top-right` at `CELL=70` is the shipped 42-cell band; `row-10`, `rows-2x5`,
 `band-top(6)`, `grid-3x3` and the other anchors are named in `presetSlots` in `src/layout.ts`.
-Coverage is capped at 10 % of the frame by default (`COVERAGE_CAP` is a percent, `1`…`100`); the
-console shows the percentage, names the cap it judged against, and reports a refusal rather than
-swallowing it.
+Coverage is capped at 10 % of the frame by default (`COVERAGE_CAP` is a whole percent, `10`…`50`;
+the app refuses to boot outside that range and the **Coverage** slider is bounded the same way by
+the limits the server sends the page); the console shows the percentage, names the cap it judged
+against, and reports a refusal rather than swallowing it.
+
+When the app starts it also opens the console and the wall in this PC's browser, so the first
+thing a player does is look at the wall, not type an address. Each page is opened as its own
+tokened address — the same URL the console hands out, with that page's token from `.env` inside
+it — so the browser that was started for the page can reach it on its own, and a token travels
+inside the address rather than beside it. If a page's token is not in `.env`, that page is not
+opened and the app names the key to add first, because only a page with a token has an address
+to ask for. Which pages open is a choice — `OPEN_PAGES=both`, `control`, `overlay` or `none` in
+`.env`, or the **Open in browser** card on the Settings tab, which is what a player moves: the
+browser was already asked for at start-up, so a press changes what the *next* launch does and
+leaves this session's pages as they are. `BROWSER_OPENER=` names another program to open;
+either way the console still lists both addresses.
 
 ---
 
 ## The console
 
-Three tabs across the top: **Overlay** is the wall (its editor, the panel list, the coverage cap,
-the OBS links), **Settings** changes how the overlay behaves, and **Connections & logs** is what
-the page reads. Cards stack one per row and expand to fit their own text, so the page scrolls
+Four tabs across the top: **Overlay** is the wall (its editor, the panel list, the coverage cap,
+the OBS links), **Settings** changes how the overlay behaves — the launch choice, the mock replay,
+the on-foot switch, the ship model, the stick and control-panel-button cards, the wall's colours —
+**Connections & logs** is what the page reads, and **Dashboard** is one chronological
+list of the game's own records — accepted contracts, started missions, objectives, phases,
+completions and rewards, a ship destroyed and why, a player's respawn scheduled and performed —
+oldest first. Cards
+stack one per row and expand to fit their own text, so the page scrolls
 instead of a card hiding a list. The Layout map and the panel list share a row, because choosing a
 panel by name and placing it by cell is one gesture: pressing a row on the list lights the box it
 owns on the map, and the `remove` word beside it takes the panel off the wall.
+
+Every address that carries a token is printed blurred wherever the page shows it — the OBS links,
+the two launch addresses, the saved walls. A field beside each blurred line holds the real
+address: press it and the address goes to the clipboard, and the page says so with the
+character count but never prints the characters themselves. The point is the stream: a viewer
+who catches the console on screen cannot read an address off it. What stays sharp are the words
+naming each line, so the player still knows which blurred row is which. The browser's own
+address bar is the one address this cannot blur, so do not leave the console open in a
+broadcast frame.
 
 Two gestures belong to a card, and where you press decides which one you made: the title bar moves
 it (dropping it beside another card puts the two side by side), and pressing within 9 px of a
@@ -151,7 +192,14 @@ The reader page prints the mapping it is using, and its own address is the contr
 moves roles, `?stick=4,5` draws a stick on any two axes, and a device number in front —
 `throttle=2/5`, `2/b4` — reaches the second controller. The console's **Stick inputs** card holds
 one small box per control, taking exactly those words, and prints worked examples
-(`throttle · 2/7+end`, `dpadUp · b12`) so a mapping can be copied rather than guessed.
+(`throttle · 2/7+end`, `dpadUp · b12`) so a mapping can be copied rather than guessed. The same
+card carries the **HOTAS size** slider, 100 % to 200 % in steps of 5: the wall's `sticks` panel is
+drawn at `2 × cell × scale` and the layout reserves the smallest square of cells that fits it
+(100 % → 2×2, up to 150 % → 3×3, above 150 % → 4×4). A scale change resizes every `sticks` slot
+atomically at its current top-left through the same validation, collision and coverage checks as
+any other edit — if a slot has no room the change is refused whole, nothing moves, and the card
+names what blocked it. The scale travels in the layout document (omitted at 100 %) and with
+saved walls; `/hotas` itself is unchanged.
 
 The **Layout slot limit** row bounds how big a wall may be, and the save-as box keeps named walls
 in `data/layouts/<name>.json` with a copy-ready `…&layout=<name>` URL that pins the browser source
@@ -175,6 +223,19 @@ to that wall whatever the console edits next.
   (`Q:\games\StarCitizen`) or its live branch (`…\LIVE`); the app descends to the branch the disk
   actually spells and reads `Logs\game.log`. On Windows the library is found from the game's own
   registry entry, but only on the machine the game runs on.
+- **Mission records** (Dashboard) — the same reading lists what the game log says your session
+  did: contracts accepted, missions started, objectives created or completed, phase notices,
+  endings, the reputation a contract offered, **ships the game destroyed** (with its own reason
+  and, when it named one, the killer) **and a player's respawn scheduled and performed**. The
+  card is one list in time order, merged by time with anything the game's own telemetry stream
+  marked, and each row says which of the two it came from. What the game never wrote it never
+  claims: a player's *death* has no line of its own in the log, so the respawn rows are what a
+  death reads as, and they are named for what the game wrote — `respawn scheduled`, `respawn
+  done`, never `player died`. There is no kill count or score anywhere in the log, so the card
+  counts none; the killer is a fact inside a destroyed-ship row, not a tally. What a mission did
+  to your hull is still only in the log's damage marks, so the list cannot name a mission's
+  damage — and contracts, their rewards and named objectives stay in the database once that is
+  switched on.
 - **Ship models** (Settings) — a crease-edge wireframe of your hull, built from a FleetYards mesh
   you fetch with `npm run models:fetch -- <class>` and `npm run models:import`. No match means a
   blank panel and the reason, never an invented shape.
@@ -200,6 +261,13 @@ builds; pressing it opens the **Update Now** card, which gives the release addre
 that copies it. Nothing is fetched from the network and nothing is installed for you: open that
 address, take the new build, put your `.env` in its place, and the wall keeps its settings.
 
+Publishing a build is one deliberate act, and it is the same in both places the console reads: the
+`version` field in `package.json` and the `version =` line in `version.txt` are raised to the same
+number together, the tag and the release note name it the same way, and the address in `version.txt`
+is where the player gets it. The app never writes either file and never fetches that address, so a
+release that is not in those two lines is a release the console cannot know about — the one kind of
+news that stays quiet on purpose.
+
 ---
 
 ## Credits
@@ -223,6 +291,4 @@ address, take the new build, put your `.env` in its place, and the wall keeps it
 - **This project's own code** is MIT-licensed (see [`LICENSES.md`](LICENSES.md)), which also records
   what deliberately is *not* here: no CIG artwork, icons or model data.
 
-
 ### Shamelessly AI created. zero tokens used. eat the rich.
-EOF

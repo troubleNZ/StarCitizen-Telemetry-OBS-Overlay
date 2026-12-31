@@ -1,0 +1,61 @@
+/* The Dashboard card's rows. The card body, the list, and the row font stay in
+   `console.css` — a row is an ordinary `li` of the card's own list, so it gets the
+   card's mono 12 px, the nowrap, and the card's horizontal scrollbar. What lives here
+   is the four parts of a row and their tones, because only this card draws them.
+   The tones are the page's one vocabulary again: ok is a success, bad a failure,
+   dim a fact — the same words `console.css` already colours with the same accents. */
+
+/* The spans are appended edge to edge with no text between them, so each part keeps
+   its own right margin; inline padding is the room that puts words apart. */
+.console-card li .feed-when {
+  padding-right: 8px;
+  color: var(--ink-faint);
+}
+
+.console-card li .feed-source {
+  padding-right: 8px;
+  color: var(--ink-dim);
+}
+
+.console-card li .feed-what {
+  padding-right: 8px;
+  color: var(--ink);
+}
+
+.console-card li .feed-what[data-tone="ok"] { color: var(--life); }
+.console-card li .feed-what[data-tone="bad"] { color: var(--danger); }
+
+.console-card li .feed-text {
+  color: var(--ink-dim);
+}
+
+.console-card li .feed-text[data-tone="ok"] { color: var(--ink); }
+.console-card li .feed-text[data-tone="bad"] { color: var(--danger); }
+
+/* The Dashboard session picker. It is the page's ordinary field face (console.css's save box),
+   on its own row above the card body so a long session label never shares a line with the
+   paragraph that explains what an archived view contains. */
+.feed-session-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.feed-session-row b {
+  font-family: var(--ui);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+.console-card .feed-session {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 4px 6px;
+  max-width: 100%;
+}
+.console-card .feed-session:focus { outline: 1px solid var(--nav); outline-offset: 1px; }

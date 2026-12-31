@@ -154,6 +154,13 @@ export class Bridge {
   private lastFrameAt = 0;
   /** Consecutive failed calls, to grow the backoff. Reset on a call that streams frames. */
   private attempts = 0;
+  /**
+   * The last stream error by status name. `connect()` reports `connected` the moment it opens a
+   * call — before the wire can answer — so a dead game is `connected → unavailable` every retry
+   * and the state itself can never say "this is the same failure again". The name can, and a
+   * repeat of it is not a fact. Cleared when a frame arrives, so the next failure is a new one.
+   */
+  private lastStreamError: string | null = null;
   /** True once shutdown has begun, so the cancelled stream does not queue another call. */
   private shuttingDown = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -249,6 +256,7 @@ export class Bridge {
     const receivedAt = Date.now();
     const snapshot = this.reader.read(frame, receivedAt);
     this.attempts = 0;
+    this.lastStreamError = null;
     this.lastFrameAt = receivedAt;
     this.recent.push(receivedAt);
     const cutoff = receivedAt - 5000;
@@ -296,6 +304,8 @@ export class Bridge {
   private onStreamError(error: ServiceError): void {
     this.stream = null;
     const name = CODE_NAMES[error.code] ?? 'UNKNOWN';
+    const repeated = this.lastStreamError === name;
+    this.lastStreamError = name;
     let state: ConnectionState = 'error';
     let retryMs = this.backoffMs();
     if (name === 'UNAUTHENTICATED') {
@@ -312,7 +322,20 @@ export class Bridge {
     }
     this.attempts += 1;
     this.report(state, name);
-    this.opts.logger?.warn('telemetry stream:', error.message);
+    // A game that is not running is the ordinary state of an app that is, and grpc re-fires the
+    // same status on every backoff: the same sentence, every few seconds, forever, about a state
+    // the console's Game PC card already answers with the words that fix it. So the terminal says
+    // a failure once and goes quiet while it stays that failure. UNAVAILABLE is grpc's own
+    // "No connection established. Resolution note:" — a sentence with no fact in it — so even the
+    // first one is said in these words, naming the port. A new status, or one after frames
+    // stopped arriving, is a new fact and is logged as it came.
+    if (!repeated) {
+      if (name === 'UNAVAILABLE') {
+        this.opts.logger?.warn(`telemetry stream: nothing is answering on ${this.peer}. The game has to be running with telemetry on.`);
+      } else {
+        this.opts.logger?.warn('telemetry stream:', error.message);
+      }
+    }
     if (retryMs > 0 && !this.shuttingDown) this.scheduleRetry(retryMs);
   }
 

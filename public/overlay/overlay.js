@@ -33,6 +33,16 @@
     }
   }
 
+  function pinFromQuery(name) {
+    const match = new RegExp('(?:^|[?&])' + name + '=([^&\\s]*)').exec(window.location.search);
+    if (match === null) return '';
+    try {
+      return decodeURIComponent(match[1]);
+    } catch {
+      return match[1];
+    }
+  }
+
   function worstState(panels) {
     const order = ['none', 'normal', 'warning', 'danger', 'critical'];
     let worst = 'none';
@@ -110,23 +120,29 @@
     box.setAttribute('data-accent', panel.accent);
     box.setAttribute('data-derived', panel.derived ? 'true' : 'false');
     box.setAttribute('data-span', panel.span.join('x'));
+    /* A panel whose drawing is not its whole reserved slot — the sticks widget at a scale other
+       than 100 — carries its own display rectangle from the server. The slot geometry stays in
+       `panel.x/y/width/height`; the paint uses the server's display box and never infers a size
+       from the slot span. */
+    const geometry = panel.display === undefined || panel.display === null ? panel : panel.display;
+    box.setAttribute('data-reserved', `${panel.x},${panel.y},${panel.width},${panel.height}`);
     /* The grid tiles the frame exactly, so neighbouring panels would share an edge and read as one
        block of glass. Each box is pulled in by 2 px on every side — the cell it belongs to is
        unchanged, only the paint is — so every panel is a distinct button with a visible seam, and
        nothing can reach past the 1920×1080 frame the wall was composed for. */
     const gap = 2;
-    box.style.left = `${panel.x + gap}px`;
-    box.style.top = `${panel.y + gap}px`;
-    box.style.width = `${panel.width - gap * 2}px`;
-    box.style.height = `${panel.height - gap * 2}px`;
+    box.style.left = `${geometry.x + gap}px`;
+    box.style.top = `${geometry.y + gap}px`;
+    box.style.width = `${geometry.width - gap * 2}px`;
+    box.style.height = `${geometry.height - gap * 2}px`;
 
-    const short = Math.min(panel.width, panel.height) - gap * 2;
+    const short = Math.min(geometry.width, geometry.height) - gap * 2;
     const pad = Math.max(3, Math.round(short * 0.06));
     /* What `overflow: hidden` would cut: the panel inside its border and its padding, which is
        exactly the box the label and the value paint into (measured here rather than asked of the
        layout, so the page needs no extra reflow). */
-    const inner = panel.width - gap * 2 - pad * 2 - 2;
-    const contentH = panel.height - gap * 2 - pad * 2 - 2;
+    const inner = geometry.width - gap * 2 - pad * 2 - 2;
+    const contentH = geometry.height - gap * 2 - pad * 2 - 2;
     const gamepad = panel.id === STICK_PANEL || panel.id === BUTTON_PANEL;
     const ship = panel.ship !== null && panel.ship !== undefined;
     /* A control-panel button's name is the player's own word, so the type is capped for that
@@ -418,8 +434,9 @@
       frame.appendChild(svg);
     }
     while (svg.firstChild !== null) svg.removeChild(svg.firstChild);
-    const width = panel.width;
-    const height = panel.height;
+    const geometry = panel.display === undefined || panel.display === null ? panel : panel.display;
+    const width = geometry.width;
+    const height = geometry.height;
     svg.setAttribute('width', String(width));
     svg.setAttribute('height', String(height));
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
@@ -605,6 +622,7 @@
   }
 
   let layoutError = '';
+  let pinError = '';
 
   function paint(wall) {
     /* One poll per wall message, not one per panel: the Gamepad API is a synchronous read of
@@ -620,9 +638,19 @@
     if (wall.theme) {
       for (const name of Object.keys(wall.theme)) {
         const color = wall.theme[name];
-        root.style.setProperty(`--${name}-rgb`, `${color.r}, ${color.g}, ${color.b}`);
-        root.style.setProperty(`--${name}`, `rgba(${color.r}, ${color.g}, ${color.b}, ${color.a})`);
+        /* The derived accent edges travel in the same palette keyed `nav_edge` because one map is
+           one reader; CSS custom names hyphenate, so the name is mapped here rather than renamed
+           in the wall — which is why an accented border answers exactly the server's edge colour. */
+        const cssName = name.replace(/_/g, '-');
+        root.style.setProperty(`--${cssName}-rgb`, `${color.r}, ${color.g}, ${color.b}`);
+        root.style.setProperty(`--${cssName}`, `rgba(${color.r}, ${color.g}, ${color.b}, ${color.a})`);
       }
+    }
+    /* The look's numbers travel with the colours and paint as px; the sheet's defaults are the
+       stock look's own, so a wall that carries none paints the stock border anyway. */
+    if (wall.look) {
+      root.style.setProperty('--edge-size', `${wall.look.edgeSize}px`);
+      root.style.setProperty('--corner-radius', `${wall.look.cornerRadius}px`);
     }
     const seen = {};
     const buttonCells = [];
@@ -684,11 +712,17 @@
       cornerMode.textContent = 'LAYOUT ERROR';
       cornerState.textContent = layoutError;
       cornerState.setAttribute('data-state', 'danger');
+    } else if (pinError !== '') {
+      /* A refused colour or look pin is as visible as a refused layout — the player must know the
+         wall they asked for is not the wall painted. */
+      cornerMode.textContent = 'PIN REFUSED';
+      cornerState.textContent = pinError;
+      cornerState.setAttribute('data-state', 'danger');
     }
     /* The corner chip is a mock-mode reading: live telemetry hides it so the overlay has no
-       SHIP/FOOT + NORMAL box in the corner. A layout error keeps it, because that is a fact the
-       player has to see. */
-    const showCorner = wall.mock === true || layoutError !== '';
+       SHIP/FOOT + NORMAL box in the corner. A layout error, a refused pin keeps it, because
+       those are facts the player has to see. */
+    const showCorner = wall.mock === true || layoutError !== '' || pinError !== '';
     corner.className = showCorner ? 'corner' : 'corner corner-hidden';
     flash.setAttribute('data-event', wall.event === null || wall.event === undefined ? 'none' : wall.event.toLowerCase());
   }
@@ -697,13 +731,21 @@
   const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
   const layoutName = layoutFromQuery();
   const layoutQuery = layoutName === '' ? '' : `&layout=${encodeURIComponent(layoutName)}`;
+  /* Colours and a look pinned in the page's own address belong to this wall, so they travel to
+     the hub the same way the layout pin does — decoded here, encoded again for the socket — and
+     a page that pinned none asks the app for its current ones. */
+  const themePin = pinFromQuery('wallrgb');
+  const lookPin = pinFromQuery('look');
+  const themeQuery = themePin === '' ? '' : `&wallrgb=${encodeURIComponent(themePin)}`;
+  const lookQuery = lookPin === '' ? '' : `&look=${encodeURIComponent(lookPin)}`;
   const socket = hub.createReconnectingWs({
-    url: `${scheme}://${window.location.host}/ws?role=overlay&token=${tokenFromQuery()}${layoutQuery}`,
+    url: `${scheme}://${window.location.host}/ws?role=overlay&token=${tokenFromQuery()}${layoutQuery}${themeQuery}${lookQuery}`,
     minDelay: 500,
     maxDelay: 8000,
     onMessage: function (payload) {
       if (payload === null || payload.type !== 'snapshot' && payload.type !== 'hello') return;
       if (payload.layoutError !== undefined && payload.layoutError !== null) layoutError = String(payload.layoutError);
+      if (payload.pinError !== undefined && payload.pinError !== null) pinError = String(payload.pinError);
       if (payload.wall === null || payload.wall === undefined) return;
       document.documentElement.removeAttribute('data-stale');
       paint(payload.wall);
