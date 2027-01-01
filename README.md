@@ -1,12 +1,6 @@
 # StarCitizen-Telemetry-OBS-Overlay
 A typescript driven webpage service for loading as a browsersource in OBS Studio either on the gaming machine, OR on a streaming PC - delivering live game telemetry directly to twitch or youtube
 
-<<<<<<< Updated upstream
-Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — i found that if you play in VR, or just want the visor off, and use a streamdeck or xeneon edge for telemetry, and you also broadcast, you need something else.
-
-I present to you an OBS overlay that provides ship and suit instruments, positions, vitals, power, quantum-travel state, hull condition — drawn as a band
-of glowing square panels in a 1920×1080 OBS browser source, for broadcasting to Twitch, Youtube, etc.
-=======
 Following the release of [Star Citizen](https://starcitizen.com/) own telemetry API — i found that
 if you play in VR, or just want the visor off, and use a streamdeck or xeneon edge for telemetry,
 and you also broadcast, you need something else.
@@ -14,7 +8,6 @@ and you also broadcast, you need something else.
 I present to you an OBS overlay that provides ship and suit instruments, positions, vitals, power,
 quantum-travel state, hull condition — drawn as a band of glowing square panels in a 1920×1080 OBS
 browser source, for broadcasting to Twitch, Youtube, etc.
->>>>>>> Stashed changes
 
 A console page chooses which panels are on the wall, where they sit, and how big they are; 142 telemetry readings are catalogued, and the ones
 you choose are painted onto the transparent wall grid.
@@ -24,11 +17,7 @@ stays off — and while inspired by the elgato plugin, it needs no Stream Deck. 
 The default configuration is not hooked into live chat, but future iterations may include those features.
 
 Download it from [https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases/](https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases/);
-<<<<<<< Updated upstream
-the published release is **v1.0.0**. The console names the build you are running and tells you
-=======
 the published release is **v1.1.0**. The console names the build you are running and tells you
->>>>>>> Stashed changes
 when a newer one is published — see [Versions and updates](#versions-and-updates).
 
 ---
