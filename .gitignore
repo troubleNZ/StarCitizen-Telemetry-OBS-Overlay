@@ -3,3 +3,7 @@ node_modules/
 data/
 *.log
 .DS_Store
+AGENTS.md
+PLAN.md
+SESSION-LOG.md
+docs/decisions.md
