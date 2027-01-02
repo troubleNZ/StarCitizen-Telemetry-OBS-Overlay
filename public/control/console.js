@@ -10,11 +10,12 @@
 
   const root = document.getElementById('console');
   const head = document.getElementById('head');
-  /* The cards live in the tab group's four groups, one visible at a time — `showTab` and
+  /* The cards live in the tab group's five groups, one visible at a time — `showTab` and
      `CARD_TABS` below are what decide which group a card's key belongs to. */
   const grids = {
     overlay: document.getElementById('cards-overlay'),
     settings: document.getElementById('cards-settings'),
+    hotas: document.getElementById('cards-hotas'),
     data: document.getElementById('cards-data'),
     dashboard: document.getElementById('cards-dashboard'),
   };
@@ -22,6 +23,21 @@
      child of the grid so the tab switch, dismissal and scroll rules keep working on the cards. */
   const pairHost = document.getElementById('overlay-pair');
   const PAIR_CARDS = { layout: true, picker: true };
+  /* Which split-axis panel draws which role; the role's orientation radio decides whether the
+     layout slot is 2x1 (horizontal) or 1x2 (vertical). */
+  const AXIS_PANEL_ROLE_BY_ID = {
+    stick_1_x: 'LS-X',
+    stick_1_y: 'LS-Y',
+    stick_2_x: 'RS-X',
+    stick_2_y: 'RS-Y',
+    rot_x: 'rotX',
+    rot_y: 'rotY',
+    rot_z: 'rotZ',
+  };
+  const ROLE_AXIS_PANEL = {};
+  for (const panelId of Object.keys(AXIS_PANEL_ROLE_BY_ID)) ROLE_AXIS_PANEL[AXIS_PANEL_ROLE_BY_ID[panelId]] = panelId;
+  const PIN_PANEL_IDS = ['buttons', 'buttons_2', 'buttons_3', 'buttons_4', 'buttons_5', 'buttons_6'];
+
   const tabbar = document.getElementById('tabbar');
   const actions = document.getElementById('actions');
   /* The update warning at the top of the page. It is one element the app owns: `showAlert` fills
@@ -125,15 +141,28 @@
     return p;
   }
 
+  /* The sharp control beside a printed address. Its visible text is the action word rather than
+     the address, so it stays unblurred and reads as the thing to press; the real URL lives only in
+     this closure and is handed to copyAddress on a press. */
+  function copyField(url, label) {
+    const field = document.createElement('input');
+    field.type = 'button';
+    field.setAttribute('class', 'copy-field');
+    field.setAttribute('data-copy', 'url');
+    field.setAttribute('title', `Copy ${label} to the clipboard`);
+    field.value = '[Copy to Clipboard]';
+    field.addEventListener('click', async function () { copyAddress(url, label); });
+    return field;
+  }
+
   /* One printed address: a sharp label, the address itself blurred where it is printed, and a
-     field beside it that hands the real characters to the clipboard when pressed. The reason is
-     the player's own — "wherever the tokens and urls are printed, can we censor them with a nice
-     pixelation styling and have a copy to clipboard function tied to each url, so that the user
-     doesnt accidentally leak urls through the stream": an address that carries a token is one of
-     the app's own secrets, and this page is the one thing a broadcasting camera can see. The
-     field holds the address in its value, so what a press copies is whatever characters the field
-     holds. It is a field and not a link, because the field's job is the characters and the page
-     card's anchors are the job of opening. */
+     sharp [Copy to Clipboard] field beside it that hands the real characters to the clipboard when
+     pressed. The reason is the player's own — "wherever the tokens and urls are printed, can we
+     censor them with a nice pixelation styling and have a copy to clipboard function tied to each
+     url, so that the user doesnt accidentally leak urls through the stream": an address that
+     carries a token is one of the app's own secrets, and this page is the one thing a broadcasting
+     camera can see. The field says what it does rather than showing the secret, while the blurred
+     span keeps the address's shape visible so a row is still recognisable. */
   function printedAddress(label, url) {
     const row = document.createElement('div');
     row.setAttribute('class', 'token-row');
@@ -147,14 +176,7 @@
     if (url === '') printed.setAttribute('data-tone', 'bad');
     row.appendChild(printed);
     if (url === '') return row;
-    const field = document.createElement('input');
-    field.setAttribute('class', 'censor');
-    field.setAttribute('data-copy', 'url');
-    field.setAttribute('title', `Copy ${label} to the clipboard`);
-    field.setAttribute('placeholder', url);
-    field.value = url;
-    field.addEventListener('click', async function () { copyAddress(field.value, label); });
-    row.appendChild(field);
+    row.appendChild(copyField(url, label));
     return row;
   }
 
@@ -211,7 +233,7 @@
     return card('Telemetry', 'nav', body);
   }
 
-  function cardCoverage(coverage, unplaced, noData) {
+  function cardCoverage(coverage) {
     const pct = Math.round(coverage.fraction * 10_000) / 100;
     const allowed = coverage.allowed !== false;
     const areaTone = allowed ? (coverage.withinCap ? 'ok' : 'warn') : 'bad';
@@ -230,14 +252,12 @@
     const body = [pairList(rows), coverageControl(coverage)];
     if (!allowed) {
       const why = coverage.maxSlots !== null && coverage.maxSlots !== undefined
-        ? `OVER THE ${coverage.maxSlots}-SLOT LIMIT — THE WALL HAS ${coverage.slots} SLOTS`
-        : `OVER THE ${(coverage.cap * 100).toFixed(2)} % CAP — OBS IS PAINTING TOO MUCH OF THE FRAME`;
+        ? 'hard slot limit reached - raise coverage or slot max in settings'
+        : 'hard percentage coverage limit reached - raise coverage or slot max in settings';
       body.unshift(block(why, 'bad'));
     } else if (!coverage.withinCap) {
-      body.unshift(block(`OVER THE ${(coverage.cap * 100).toFixed(2)} % AREA CAP — ALLOWED BY THE ${coverage.maxSlots}-SLOT LIMIT`, 'warn'));
+      body.unshift(block('over percentage coverage limit - allowed by slot max', 'warn'));
     }
-    if (unplaced.length > 0) body.push(list(unplaced, 'bad'));
-    if (noData.length > 0) body.push(list(noData, 'warn'));
     return card('Coverage', allowed ? 'nav' : 'danger', body);
   }
 
@@ -383,13 +403,14 @@
       ['Cache age', age],
     ];
     const body = [pairList(rows)];
+    body.push(paragraph('Cache hull models: npm run models:fetch -- "Cutlass Black,Gladius" (or all), never while flying, then npm run models:import -- --all.'));
     if (files.length === 0) {
-      body.push(paragraph('No model fetched yet — ship cards draw nothing. Run scripts/models-fetch.ts "Cutlass Black,Gladius" (or "all"), never while flying, then scripts/models-import.ts.'));
+      body.push(paragraph('No model fetched yet — ship cards draw nothing.'));
     } else if (drawing.source === 'none') {
-      body.push(paragraph('Nothing drawn for this frame. scripts/model-check.ts <capture> names the missing class.'));
+      body.push(paragraph('Nothing drawn for this frame. npm run models:check -- <capture> names the missing class.'));
     }
     if (models.cached.length > 0 && !models.cached.some((cls) => cls === 'pilot')) {
-      body.push(paragraph('On foot needs the pilot figure: scripts/models-import.ts data/models/glb/pilot.glb PILOT.'));
+      body.push(paragraph('On foot needs the pilot figure: npm run models:import -- data/models/glb/pilot.glb PILOT.'));
     }
     return card('Ship model', drawing.source === 'none' ? 'warn' : 'quantum', body);
   }
@@ -457,6 +478,36 @@
       handler();
     });
     return box;
+  }
+
+  /** A labelled checkbox: the label is the click target and the handler receives its state. */
+  function checkControl(label, checked, field, handler) {
+    const box = document.createElement('label');
+    box.className = 'console-check';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.setAttribute('data-field', field);
+    input.addEventListener('change', function () {
+      handler(input.checked);
+    });
+    box.appendChild(input);
+    const word = document.createElement('span');
+    word.textContent = label;
+    box.appendChild(word);
+    return box;
+  }
+
+  /* A link that looks like the card's other compact action buttons. Used by the HOTAS reader
+     card to open the stick reader page in a new tab without any script handler of its own. */
+  function linkButton(label, address) {
+    const link = document.createElement('a');
+    link.className = 'console-link';
+    link.href = address;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = label;
+    return link;
   }
 
   /* The layout map: one cell per grid cell, painted from the same slots the wall was composed
@@ -770,15 +821,23 @@
     }
   }
 
-  /* A sticks panel adopts the layout's current scale footprint when the editor adds it; every
-     other panel keeps the catalogue's own span. */
+  /* A sticks panel adopts the layout's current scale footprint when the editor adds it; a split
+     axis panel adopts the role's horizontal/vertical radio (2x1 or 1x2); every other panel keeps
+     the catalogue's own span. */
   function panelSpan(panel) {
-    if (panel.id === 'sticks') {
+    if (panel.id === 'sticks' || panel.id === 'sticks_2') {
       const layout = editor.layout === null ? data.layout : editor.layout;
       const scale = layout !== null && layout !== undefined && layout.hotasScale !== undefined ? layout.hotasScale : 100;
       const side = Math.ceil((2 * scale) / 100);
       return [side, side];
     }
+    const role = AXIS_PANEL_ROLE_BY_ID[panel.id];
+    if (role !== undefined) {
+      const map = currentFieldMapping();
+      const entry = map === null || map === undefined ? null : map[role];
+      return entry !== null && entry !== undefined && entry.orient === 'v' ? [1, 2] : [2, 1];
+    }
+    if (/^buttons(?:_\d+)?$/.test(panel.id)) return [3, 2];
     return panel.span.slice();
   }
 
@@ -1168,21 +1227,152 @@
 
   /* §7-1 save-as: a look the player built gets a name and a file under `data/layouts/`, so a wall
      can be kept across sessions and pulled back by name. The server writes the file and checks the
-     name where the name becomes a path; this only sends what the map already shows. */
-  /* The name box is built once and moved into every rebuilt card, because the layout card is
-     rebuilt on each edit and a fresh input would forget what the player typed. */
-  const nameField = document.createElement('input');
-  nameField.setAttribute('type', 'text');
-  nameField.setAttribute('maxlength', '64');
-  nameField.setAttribute('data-field', 'wall-name');
-  nameField.placeholder = 'wall name';
+     name where the name becomes a path; this only sends what the map already shows. The save and
+     load buttons open a small dialog for the name and the optional colours-and-style checkmark, so
+     the name is not lost when the card rebuilds after an edit. */
+  let lastWallName = '';
+  let wallDialog = null;
+
+  function closeWallDialog() {
+    if (wallDialog === null) return;
+    wallDialog.remove();
+    wallDialog = null;
+  }
+
+  function openWallDialog(mode) {
+    closeWallDialog();
+    const backdrop = document.createElement('div');
+    backdrop.className = 'console-dialog';
+    backdrop.setAttribute('data-dialog', mode);
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    const box = document.createElement('div');
+    box.className = 'console-dialog-box';
+    const heading = document.createElement('h3');
+    heading.textContent = mode === 'save' ? 'Save layout' : 'Load layout';
+    const intro = paragraph(
+      mode === 'save'
+        ? 'Name this wall. Tick the box to store the current wall colours and Look (corner radius, edge width, accent strength) in its JSON as well as its layout.'
+        : 'Name a saved wall to load. Tick the box to restore the colours and Look stored in its JSON, when the file has them.',
+    );
+    const row = document.createElement('div');
+    row.className = 'console-dialog-row';
+    const field = document.createElement('input');
+    field.setAttribute('type', 'text');
+    field.setAttribute('maxlength', '64');
+    field.setAttribute('data-field', 'wall-name');
+    field.placeholder = 'wall name';
+    field.value = lastWallName;
+    field.setAttribute('list', 'wall-name-choices');
+    const list = document.createElement('datalist');
+    list.setAttribute('id', 'wall-name-choices');
+    for (const name of data.saved) {
+      const option = document.createElement('option');
+      option.value = name;
+      list.appendChild(option);
+    }
+    /* A visible list of the saved names: the datalist above is only a browser dropdown, so the
+       player could not see what was saved until they typed. Pressing a name fills the box, ready
+       to save over or load; the name does not submit on its own. */
+    const savedBox = document.createElement('div');
+    savedBox.className = 'console-dialog-saved';
+    savedBox.setAttribute('data-saved-walls', mode);
+    const savedHeading = document.createElement('div');
+    savedHeading.className = 'console-dialog-saved-heading';
+    savedHeading.textContent = data.saved.length === 0
+      ? 'No saved walls yet.'
+      : 'Saved walls — click a name to fill the box:';
+    savedBox.appendChild(savedHeading);
+    const picks = [];
+    const markSavedChoice = function () {
+      const wanted = field.value.trim();
+      for (const pick of picks) {
+        pick.node.setAttribute('aria-pressed', pick.name === wanted ? 'true' : 'false');
+      }
+    };
+    if (data.saved.length > 0) {
+      const savedList = document.createElement('ul');
+      savedList.className = 'console-dialog-saved-list';
+      for (const name of data.saved) {
+        const item = document.createElement('li');
+        const pick = button(name, function () {
+          field.value = name;
+          lastWallName = name;
+          markSavedChoice();
+          field.focus();
+          field.setSelectionRange(name.length, name.length);
+        });
+        pick.setAttribute('type', 'button');
+        pick.setAttribute('data-saved-name', name);
+        pick.setAttribute('aria-pressed', 'false');
+        picks.push({name: name, node: pick});
+        item.appendChild(pick);
+        savedList.appendChild(item);
+      }
+      savedBox.appendChild(savedList);
+    }
+    markSavedChoice();
+    field.addEventListener('input', markSavedChoice);
+    const checkLabel = document.createElement('label');
+    checkLabel.className = 'console-dialog-check';
+    const check = document.createElement('input');
+    check.setAttribute('type', 'checkbox');
+    check.setAttribute('data-field', 'wall-style');
+    check.checked = true;
+    const checkWord = document.createElement('span');
+    checkWord.textContent = 'Include colours and style (wall colours + Look)';
+    checkLabel.appendChild(check);
+    checkLabel.appendChild(checkWord);
+    row.appendChild(field);
+    row.appendChild(checkLabel);
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'console-dialog-actions';
+    const submit = button(mode === 'save' ? 'save layout' : 'load layout', function () {
+      const name = field.value.trim();
+      lastWallName = name;
+      const includeStyle = check.checked;
+      closeWallDialog();
+      if (mode === 'save') void saveNamed(name, includeStyle);
+      else void loadNamed(name, includeStyle);
+    });
+    actionsRow.appendChild(submit);
+    actionsRow.appendChild(button('cancel', closeWallDialog));
+    box.appendChild(heading);
+    box.appendChild(intro);
+    box.appendChild(row);
+    box.appendChild(list);
+    box.appendChild(savedBox);
+    box.appendChild(actionsRow);
+    backdrop.appendChild(box);
+    backdrop.addEventListener('click', function (event) {
+      if (event.target === backdrop) closeWallDialog();
+    });
+    field.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        submit.click();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        closeWallDialog();
+      }
+    });
+    check.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeWallDialog();
+      }
+    });
+    document.body.appendChild(backdrop);
+    wallDialog = backdrop;
+    field.focus();
+    field.select();
+  }
 
   function saveBox() {
     const box = document.createElement('div');
     box.className = 'console-save';
-    box.appendChild(nameField);
-    box.appendChild(button('save', saveNamed));
-    box.appendChild(button('load', loadNamed));
+    box.appendChild(button('save', function () { openWallDialog('save'); }));
+    box.appendChild(button('load', function () { openWallDialog('load'); }));
     return box;
   }
 
@@ -1232,19 +1422,19 @@
     }
   }
 
-  async function saveNamed() {
+  async function saveNamed(name, includeStyle) {
     if (editor.layout === null) {
       noteAction('Nothing to save yet: the wall has not loaded.', 'warn');
       renderActions();
       return;
     }
-    const name = nameField.value.trim();
     if (name === '') {
-      noteAction('Type a name in the box, then press save.', 'warn');
+      noteAction('Type a name in the dialog, then press save layout.', 'warn');
       renderActions();
       return;
     }
-    const response = await fetch(apiPath(`layout/save?name=${encodeURIComponent(name)}`), {
+    const styleQuery = includeStyle ? '&appearance=1' : '';
+    const response = await fetch(apiPath(`layout/save?name=${encodeURIComponent(name)}${styleQuery}`), {
       method: 'PUT',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify(editor.layout),
@@ -1258,9 +1448,10 @@
     if (answer !== null && answer.ok === true) {
       if (answer.names !== null && answer.names !== undefined) data.saved = answer.names;
       const file = answer.file !== undefined ? answer.file : `data/layouts/${answer.name}.json`;
+      const styled = answer.style === true;
       /* The saved wall's address carries the overlay token, and this note is plain text the page
          prints sharp — so it points at the rows that hold the address instead of naming it. */
-      noteAction(`Saved ${answer.name} to ${file} — its address is a blurred row on the OBS card, and pressing that row's field copies it.`, 'ok');
+      noteAction(`Saved ${answer.name} to ${file}${styled ? ' with its colours and style' : ''} — its address is a blurred row on the OBS card, and pressing that row's field copies it.`, 'ok');
       renderActions();
       if (data.links !== null) swapCard('links');
       paintEditorCards();
@@ -1273,15 +1464,16 @@
 
   /* A saved wall is loaded through the same validation as a drag, so a file from an older patch —
      one that names a panel the catalogue no longer has, or one that no longer fits the cap — is
-     refused here rather than half-drawn. */
-  async function loadNamed() {
-    const name = nameField.value.trim();
+     refused here rather than half-drawn. When the dialog's colours/style box is ticked and the file
+     carries them, the server applies those too and this page re-reads the colour and Look cards. */
+  async function loadNamed(name, includeStyle) {
     if (name === '') {
-      noteAction('Type the name of a saved wall in the box, then press load.', 'warn');
+      noteAction('Type the name of a saved wall in the dialog, then press load layout.', 'warn');
       renderActions();
       return;
     }
-    const response = await fetch(apiPath(`layout/load?name=${encodeURIComponent(name)}`), {
+    const styleQuery = includeStyle ? '&appearance=1' : '';
+    const response = await fetch(apiPath(`layout/load?name=${encodeURIComponent(name)}${styleQuery}`), {
       method: 'POST',
       headers: { authorization: `Bearer ${token}` },
     });
@@ -1293,8 +1485,27 @@
     }
     if (answer !== null && answer.ok === true) {
       adopt(answer);
-      noteAction(`Loaded ${name} — the wall that file describes is on the frame now.`, 'ok');
+      const appearance = answer.appearance !== undefined && answer.appearance !== null ? answer.appearance : null;
+      const applied = appearance !== null && appearance.applied === true;
+      const hasStyle = appearance !== null && appearance.hasStyle === true;
+      if (applied) {
+        await refreshStatus();
+        const themePayload = await grab('theme');
+        if (themePayload !== null) data.theme = themePayload;
+        const lookPayload = await grab('look');
+        if (lookPayload !== null) data.look = lookPayload;
+      }
+      const warning = includeStyle && !hasStyle;
+      noteAction(
+        applied
+          ? `Loaded ${name} with its saved colours and style — the wall and cards now use that profile.`
+          : warning
+            ? `Loaded ${name} — the file has no saved colours or style, so the layout alone was loaded.`
+            : `Loaded ${name} — the wall that file describes is on the frame now.`,
+        warning ? 'warn' : 'ok',
+      );
       renderActions();
+      if (applied) paint(['theme', 'look', 'links']);
       paint(EDIT_CARDS);
       paintEditorCards();
       return;
@@ -1889,6 +2100,74 @@
   stickField.setAttribute('data-field', 'stick-pairs');
   stickField.placeholder = '4,5 or 2/6,2/7 — one pair per line';
 
+  /* The auto layout picks one panel per physical flight device for a two-device HOTAS (device 1
+     throttle, device 2 stick), and keeps a gamepad's left/right layout available as its own
+     option. A persistent select like the other typed controls. */
+  const padLayoutRow = document.createElement('div');
+  padLayoutRow.setAttribute('class', 'pad-layout-row');
+  const padLayoutLabel = document.createElement('span');
+  padLayoutLabel.setAttribute('class', 'pad-layout-label');
+  padLayoutLabel.textContent = 'Stick layout';
+  const padModeField = document.createElement('select');
+  padModeField.setAttribute('data-field', 'pad-layout');
+  for (const choice of [
+    ['auto', 'auto — detect HOTAS / flight devices / gamepad'],
+    ['hotas', 'HOTAS — one stick panel per flight device'],
+    ['gamepad', 'gamepad — left/right sticks of one gamepad'],
+  ]) {
+    const option = document.createElement('option');
+    option.value = choice[0];
+    option.textContent = choice[1];
+    padModeField.appendChild(option);
+  }
+  padModeField.addEventListener('change', function () {
+    lastTyped = null;
+    syncStickStyleControls();
+    paintTypedCards();
+  });
+  padLayoutRow.appendChild(padLayoutLabel);
+  padLayoutRow.appendChild(padModeField);
+
+  /* The two stick panels' wall titles and visibility. Their placeholders are filled with the
+     device names the browser reports, so an empty box means "keep the device name". */
+  const stickLabelsHost = document.createElement('div');
+  stickLabelsHost.setAttribute('class', 'stick-label-rows');
+  const stickNameFields = [];
+  const stickHideFields = [];
+  for (let stickAt = 0; stickAt < 2; stickAt += 1) {
+    const row = document.createElement('div');
+    row.setAttribute('class', 'stick-label-row');
+    const nameTag = document.createElement('span');
+    nameTag.setAttribute('class', 'stick-label-name');
+    nameTag.textContent = 'Stick inputs ' + (stickAt + 1);
+    const nameField = document.createElement('input');
+    nameField.setAttribute('type', 'text');
+    nameField.setAttribute('maxlength', '48');
+    nameField.setAttribute('data-field', 'stick-name');
+    nameField.setAttribute('data-stick-index', String(stickAt + 1));
+    nameField.placeholder = 'STICKS ' + (stickAt + 1);
+    const hideLabel = document.createElement('label');
+    hideLabel.setAttribute('class', 'stick-choice');
+    const hideField = document.createElement('input');
+    hideField.setAttribute('type', 'checkbox');
+    hideField.setAttribute('data-field', 'stick-hide');
+    hideField.setAttribute('data-stick-index', String(stickAt + 1));
+    const hideWords = document.createElement('span');
+    hideWords.textContent = 'hide';
+    hideLabel.appendChild(hideField);
+    hideLabel.appendChild(hideWords);
+    hideField.addEventListener('change', function () {
+      lastTyped = null;
+      paintTypedCards();
+    });
+    row.appendChild(nameTag);
+    row.appendChild(nameField);
+    row.appendChild(hideLabel);
+    stickLabelsHost.appendChild(row);
+    stickNameFields.push(nameField);
+    stickHideFields.push(hideField);
+  }
+
   (function () {
     const shared = window.TelemetryOverlayAxisMap;
     if (typeof shared === 'undefined') {
@@ -1951,6 +2230,420 @@
     return parts.join('+');
   }
 
+  function padModeValue() {
+    return padModeField.value === 'hotas' || padModeField.value === 'gamepad' ? padModeField.value : 'auto';
+  }
+
+  /* Read the current role fields back as a mapping, so the split-stick controls and the picker's
+     panel spans speak the same `?map=` words every reader parses. */
+  function currentFieldMapping() {
+    const shared = window.TelemetryOverlayAxisMap;
+    if (typeof shared === 'undefined') return null;
+    return shared.mappingFor('', typedMap(), '');
+  }
+
+  function controlFieldFor(role) {
+    for (const control of controlFields) {
+      if (control.role === role) return control.field;
+    }
+    return null;
+  }
+
+  /* Change one role's modifiers (split, orientation, reverse, +end) and write the canonical value
+     back into that role's own box. That keeps the boxes, the framed reader and the copied wall
+     address one truth: the checkboxes do not maintain a second mapping. */
+  function writeRoleModifiers(role, changes) {
+    const shared = window.TelemetryOverlayAxisMap;
+    const map = currentFieldMapping();
+    const field = controlFieldFor(role);
+    if (typeof shared === 'undefined' || map === null || map === undefined || field === null) return;
+    const current = map[role];
+    if (current === undefined) return;
+    const next = Object.assign({}, current, changes);
+    field.value = shared.roleFieldText(next);
+  }
+
+  /* Split x/y controls beside each stick graph: a radio pair (combined, the default, or split) and,
+     when split, per-axis horizontal/vertical, reverse and from-one-end controls. The controls are
+     persistent DOM nodes so the 300 ms typed rebuild does not lose what the player just pressed. */
+  const stickStyleHost = document.createElement('div');
+  stickStyleHost.setAttribute('class', 'stick-style-rows');
+  const stickStyleRows = [];
+
+  function afterMappingFieldChange() {
+    lastTyped = null;
+    syncStickStyleControls();
+    paintTypedCards();
+  }
+
+  async function resizeAxisPanelSlots(role, orient) {
+    const panelId = ROLE_AXIS_PANEL[role];
+    if (panelId === undefined) return true;
+    const layout = editor.layout === null ? data.layout : editor.layout;
+    if (layout === null || layout === undefined || editor.grid === null) return true;
+    const before = JSON.stringify(layout);
+    const next = JSON.parse(before);
+    const span = orient === 'v' ? [1, 2] : [2, 1];
+    let changed = false;
+    for (const slot of next.slots) {
+      if (slot.variants.ship !== panelId && slot.variants.foot !== panelId) continue;
+      if (slot.span[0] === span[0] && slot.span[1] === span[1]) continue;
+      slot.span = span.slice();
+      changed = true;
+    }
+    if (!changed) return true;
+    next.preset = 'custom';
+    editor.layout = next;
+    return await saveLayout(JSON.stringify(next), before);
+  }
+
+  (function () {
+    const shared = window.TelemetryOverlayAxisMap;
+    if (typeof shared === 'undefined' || !Array.isArray(shared.stickPairs)) return;
+    for (const pair of shared.stickPairs) {
+      const row = document.createElement('div');
+      row.setAttribute('class', 'stick-style-row');
+      row.setAttribute('data-stick', pair.horizontal);
+      const title = document.createElement('span');
+      title.setAttribute('class', 'stick-style-name');
+      title.textContent = pair.name + ' · ' + pair.horizontal + ' / ' + pair.vertical;
+      row.appendChild(title);
+
+      const mode = document.createElement('div');
+      mode.setAttribute('class', 'stick-mode');
+      const group = 'stick-mode-' + pair.horizontal;
+      const makeMode = function (value, text) {
+        const label = document.createElement('label');
+        label.setAttribute('class', 'stick-choice');
+        const input = document.createElement('input');
+        input.setAttribute('type', 'radio');
+        input.setAttribute('name', group);
+        input.setAttribute('value', value);
+        input.setAttribute('data-field', 'stick-mode');
+        const words = document.createElement('span');
+        words.textContent = text;
+        label.appendChild(input);
+        label.appendChild(words);
+        mode.appendChild(label);
+        return input;
+      };
+      const combinedRadio = makeMode('combined', 'combined x/y');
+      const splitRadio = makeMode('split', 'split x/y');
+      row.appendChild(mode);
+
+      const details = document.createElement('div');
+      details.setAttribute('class', 'stick-split-details');
+      const axisControls = [];
+      for (const role of [pair.horizontal, pair.vertical]) {
+        const axisBlock = document.createElement('div');
+        axisBlock.setAttribute('class', 'split-axis-controls');
+        axisBlock.setAttribute('data-role', role);
+        const heading = document.createElement('span');
+        heading.setAttribute('class', 'split-axis-name');
+        axisBlock.appendChild(heading);
+        const orientGroup = 'axis-orient-' + pair.horizontal + '-' + role;
+        const orientWrap = document.createElement('div');
+        orientWrap.setAttribute('class', 'stick-mode');
+        const makeOrient = function (value, text) {
+          const label = document.createElement('label');
+          label.setAttribute('class', 'stick-choice');
+          const input = document.createElement('input');
+          input.setAttribute('type', 'radio');
+          input.setAttribute('name', orientGroup);
+          input.setAttribute('value', value);
+          input.setAttribute('data-field', 'axis-orient');
+          const words = document.createElement('span');
+          words.textContent = text;
+          label.appendChild(input);
+          label.appendChild(words);
+          orientWrap.appendChild(label);
+          return input;
+        };
+        const horizontalRadio = makeOrient('h', 'horizontal');
+        const verticalRadio = makeOrient('v', 'vertical');
+        axisBlock.appendChild(orientWrap);
+        const makeCheck = function (field, text) {
+          const label = document.createElement('label');
+          label.setAttribute('class', 'stick-choice');
+          const input = document.createElement('input');
+          input.setAttribute('type', 'checkbox');
+          input.setAttribute('data-field', field);
+          const words = document.createElement('span');
+          words.textContent = text;
+          label.appendChild(input);
+          label.appendChild(words);
+          axisBlock.appendChild(label);
+          return input;
+        };
+        const reverseCheck = makeCheck('axis-reverse', 'reverse (+rev)');
+        const endCheck = makeCheck('axis-end', 'from one end (+end)');
+        details.appendChild(axisBlock);
+        const axis = { role: role, heading: heading, horizontal: horizontalRadio, vertical: verticalRadio, reverse: reverseCheck, end: endCheck };
+        axisControls.push(axis);
+        horizontalRadio.addEventListener('change', function () {
+          if (!horizontalRadio.checked) return;
+          const field = controlFieldFor(role);
+          const previousField = field === null ? '' : field.value;
+          writeRoleModifiers(role, { orient: 'h' });
+          afterMappingFieldChange();
+          void resizeAxisPanelSlots(role, 'h').then(function (ok) {
+            if (!ok && field !== null) {
+              field.value = previousField;
+              afterMappingFieldChange();
+            }
+          });
+        });
+        verticalRadio.addEventListener('change', function () {
+          if (!verticalRadio.checked) return;
+          const field = controlFieldFor(role);
+          const previousField = field === null ? '' : field.value;
+          writeRoleModifiers(role, { orient: 'v' });
+          afterMappingFieldChange();
+          void resizeAxisPanelSlots(role, 'v').then(function (ok) {
+            if (!ok && field !== null) {
+              field.value = previousField;
+              afterMappingFieldChange();
+            }
+          });
+        });
+        reverseCheck.addEventListener('change', function () {
+          writeRoleModifiers(role, { invert: reverseCheck.checked });
+          afterMappingFieldChange();
+        });
+        endCheck.addEventListener('change', function () {
+          writeRoleModifiers(role, { zero: endCheck.checked ? 'end' : 'mid' });
+          afterMappingFieldChange();
+        });
+      }
+      row.appendChild(details);
+      combinedRadio.addEventListener('change', function () {
+        if (!combinedRadio.checked) return;
+        writeRoleModifiers(pair.horizontal, { split: false });
+        writeRoleModifiers(pair.vertical, { split: false });
+        afterMappingFieldChange();
+      });
+      splitRadio.addEventListener('change', function () {
+        if (!splitRadio.checked) return;
+        writeRoleModifiers(pair.horizontal, { split: true });
+        writeRoleModifiers(pair.vertical, { split: true });
+        afterMappingFieldChange();
+      });
+      stickStyleHost.appendChild(row);
+      stickStyleRows.push({ pair: pair, combined: combinedRadio, split: splitRadio, details: details, axes: axisControls });
+    }
+  })();
+
+  /** Keep the split-stick controls in step with the role boxes, whether the player pressed the
+      controls or typed `+split`, `+rev`, `+end` or `+h`/`+v` by hand. */
+  function syncStickStyleControls() {
+    const shared = window.TelemetryOverlayAxisMap;
+    const map = shared === undefined ? currentFieldMapping() : shared.mappingFor('', typedMap(), '', browserPads(), padModeValue());
+    if (map === null || map === undefined) return;
+    for (const row of stickStyleRows) {
+      const horizontal = map[row.pair.horizontal];
+      const vertical = map[row.pair.vertical];
+      const split = horizontal.split === true || vertical.split === true;
+      row.combined.checked = !split;
+      row.split.checked = split;
+      row.details.hidden = !split;
+      for (const axis of row.axes) {
+        const mapped = map[axis.role];
+        const at = (mapped.device === 0 ? '' : (mapped.device + 1) + '/') + 'axis ' + mapped.axis;
+        axis.heading.textContent = axis.role + ' · ' + mapped.name + ' · ' + at;
+        axis.horizontal.checked = mapped.orient !== 'v';
+        axis.vertical.checked = mapped.orient === 'v';
+        axis.reverse.checked = mapped.invert === true;
+        axis.end.checked = mapped.zero === 'end';
+      }
+    }
+  }
+
+  /* ---- the button list: one row per physical button, with its free-typed action and a pin ----
+     The textarea stays the canonical `b8=target next friendly` list in the wall's address; the
+     visible rows are a friendlier face on it. Typing edits a pinned row's label, and pressing pin
+     adds or removes that line. Labels may be up to 24 letters now that the pinned panel is 3x2. */
+  function readButtonItems() {
+    const shared = window.TelemetryOverlayAxisMap;
+    if (typeof shared === 'undefined') return [];
+    return shared.parseButtonItems(buttonsField.value);
+  }
+
+  function rawButtonRowId(device, index) {
+    return 'raw:' + device + ':' + index;
+  }
+
+  function buttonItemRowId(item) {
+    if (item.role !== undefined) return 'role:' + item.role;
+    return rawButtonRowId(Number(item.device === undefined ? 0 : item.device), Number(item.index));
+  }
+
+  function buttonItemLine(item) {
+    const key = item.role !== undefined
+      ? item.role
+      : (item.device !== undefined && Number(item.device) > 0 ? (Number(item.device) + 1) + '/' : '') + 'b' + item.index;
+    let value = item.label;
+    if (item.grip !== undefined && item.grip !== 'other') value += '+' + item.grip;
+    return key + '=' + value;
+  }
+
+  function writeButtonItems(items) {
+    buttonsField.value = items.map(buttonItemLine).join('\n');
+  }
+
+  const buttonRowsHost = document.createElement('div');
+  buttonRowsHost.setAttribute('class', 'button-rows');
+  const buttonRowCache = new Map();
+  let buttonRowsSignature = '';
+
+  function ensurePinPanel(itemIndex) {
+    if (itemIndex < 0 || itemIndex >= PIN_PANEL_IDS.length) {
+      noteAction(`Only the first ${PIN_PANEL_IDS.length} pinned buttons have a panel; remove one to pin another.`, 'warn');
+      renderActions();
+      return;
+    }
+    const panelId = PIN_PANEL_IDS[itemIndex];
+    const panel = editor.panels[panelId] !== undefined ? editor.panels[panelId] : data.panels.filter(function (candidate) { return candidate.id === panelId; })[0];
+    if (panel === undefined || editor.layout === null || editor.grid === null) return;
+    const before = JSON.stringify(editor.layout);
+    const next = JSON.parse(before);
+    const span = [3, 2];
+    const existing = next.slots.filter(function (slot) { return slot.variants.ship === panelId || slot.variants.foot === panelId; })[0];
+    if (existing !== undefined) {
+      if (existing.span[0] === span[0] && existing.span[1] === span[1]) return;
+      existing.span = span.slice();
+    } else {
+      const spot = spiralSpot(editor.grid, next.slots, span);
+      if (spot === null) {
+        noteAction(`No free cell left on the ${editor.grid.cols}x${editor.grid.rows} grid for ${panelName(panel)}.`, 'bad');
+        renderActions();
+        return;
+      }
+      next.slots.push({ col: spot.col, row: spot.row, span: span.slice(), variants: { ship: panelId, foot: panelId } });
+    }
+    next.preset = 'custom';
+    editor.layout = next;
+    void saveLayout(JSON.stringify(next), before).then(function (ok) {
+      if (ok) {
+        noteAction(`Pinned ${panelName(panel)} on the wall at 3x2 — move it around on the layout map.`, 'ok');
+        renderActions();
+      }
+      swapCard('buttons');
+    });
+  }
+
+  function syncButtonRows() {
+    const pads = browserPads();
+    const items = readButtonItems();
+    const specs = [];
+    const physical = {};
+    for (let device = 0; device < pads.length; device += 1) {
+      for (let index = 0; index < pads[device].buttons; index += 1) {
+        const id = rawButtonRowId(device, index);
+        physical[id] = true;
+        specs.push({
+          id: id,
+          device: device,
+          index: index,
+          role: undefined,
+          display: (device === 0 ? '' : (device + 1) + '/') + 'B ' + index,
+        });
+      }
+    }
+    for (const item of items) {
+      const id = buttonItemRowId(item);
+      if (physical[id] === true || specs.some(function (candidate) { return candidate.id === id; })) continue;
+      specs.push({
+        id: id,
+        device: item.device === undefined ? 0 : Number(item.device),
+        index: item.index === undefined ? -1 : Number(item.index),
+        role: item.role,
+        display: item.role !== undefined ? item.role : (Number(item.device === undefined ? 0 : item.device) === 0 ? '' : (Number(item.device) + 1) + '/') + 'B ' + item.index,
+      });
+    }
+    const signature = specs.map(function (spec) { return spec.id; }).join('|');
+    if (signature !== buttonRowsSignature) {
+      buttonRowsSignature = signature;
+      while (buttonRowsHost.firstChild !== null) buttonRowsHost.removeChild(buttonRowsHost.firstChild);
+      for (const spec of specs) {
+        let cached = buttonRowCache.get(spec.id);
+        if (cached === undefined) {
+          const row = document.createElement('div');
+          row.setAttribute('class', 'button-row');
+          row.setAttribute('data-button-row', spec.id);
+          const keyLabel = document.createElement('span');
+          keyLabel.setAttribute('class', 'button-key');
+          const input = document.createElement('input');
+          input.setAttribute('type', 'text');
+          input.setAttribute('data-field', 'button-label');
+          input.setAttribute('data-button', spec.id);
+          input.setAttribute('maxlength', '24');
+          input.placeholder = 'action tied to this button';
+          const pinLabel = document.createElement('label');
+          pinLabel.setAttribute('class', 'button-pin');
+          const pin = document.createElement('input');
+          pin.setAttribute('type', 'checkbox');
+          pin.setAttribute('data-field', 'button-pin');
+          pin.setAttribute('data-button', spec.id);
+          const pinWords = document.createElement('span');
+          pinWords.textContent = 'pin';
+          pinLabel.appendChild(pin);
+          pinLabel.appendChild(pinWords);
+          row.appendChild(keyLabel);
+          row.appendChild(input);
+          row.appendChild(pinLabel);
+          cached = { row: row, keyLabel: keyLabel, input: input, pin: pin, spec: spec };
+          buttonRowCache.set(spec.id, cached);
+          input.addEventListener('input', function () {
+            const currentItems = readButtonItems();
+            const at = currentItems.map(buttonItemRowId).indexOf(spec.id);
+            if (at < 0) return;
+            currentItems[at].label = input.value.slice(0, 24);
+            writeButtonItems(currentItems);
+          });
+          pin.addEventListener('change', function () {
+            const currentItems = readButtonItems();
+            let at = currentItems.map(buttonItemRowId).indexOf(spec.id);
+            if (pin.checked) {
+              const label = (input.value.trim() === '' ? (spec.role !== undefined ? spec.role : 'button ' + spec.index) : input.value.trim()).slice(0, 24);
+              input.value = label;
+              if (at >= 0) {
+                currentItems[at].label = label;
+              } else {
+                const item = { label: label, grip: 'other', device: spec.device };
+                if (spec.role !== undefined) item.role = spec.role;
+                else item.index = spec.index;
+                currentItems.push(item);
+                at = currentItems.length - 1;
+              }
+              writeButtonItems(currentItems);
+            } else if (at >= 0) {
+              currentItems.splice(at, 1);
+              writeButtonItems(currentItems);
+            }
+            lastTyped = null;
+            paintTypedCards();
+            const index = readButtonItems().map(buttonItemRowId).indexOf(spec.id);
+            if (pin.checked && index >= 0) ensurePinPanel(index);
+          });
+        }
+        cached.spec = spec;
+        cached.keyLabel.textContent = spec.display;
+        const item = items.filter(function (candidate) { return buttonItemRowId(candidate) === spec.id; })[0];
+        cached.pin.checked = item !== undefined;
+        if (item !== undefined && document.activeElement !== cached.input) cached.input.value = item.label;
+        buttonRowsHost.appendChild(cached.row);
+      }
+    }
+    /* Keep pin states in step even when the row list did not change. */
+    for (const spec of specs) {
+      const cached = buttonRowCache.get(spec.id);
+      if (cached === undefined) continue;
+      const item = items.filter(function (candidate) { return buttonItemRowId(candidate) === spec.id; })[0];
+      cached.pin.checked = item !== undefined;
+    }
+    return specs.length;
+  }
+
   /* The wall's URL carries the mapping the player typed, too: the browser source they paste into
      OBS is the same instrument the framed reader shows, and a wall that used different numbers
      would be a second, quieter answer to "which axis is my throttle". Both pages read the shared
@@ -1959,10 +2652,17 @@
     const named = typedMap();
     const sticks = typedPairs();
     const buttons = buttonsField.value.trim();
+    const padMode = padModeValue();
     let suffix = '';
     if (named !== '') suffix += '&map=' + encodeURIComponent(named);
     if (sticks !== '') suffix += '&stick=' + encodeURIComponent(sticks);
     if (buttons !== '') suffix += '&buttons=' + encodeURIComponent(buttons);
+    if (padMode !== 'auto') suffix += '&padmode=' + encodeURIComponent(padMode);
+    for (let i = 0; i < 2; i += 1) {
+      const title = stickNameFields[i].value.trim();
+      if (title !== '') suffix += '&stickname' + (i + 1) + '=' + encodeURIComponent(title);
+      if (stickHideFields[i].checked) suffix += '&hidestick' + (i + 1) + '=1';
+    }
     return suffix;
   }
 
@@ -2021,11 +2721,81 @@
     }
   }
 
+  /* The default wall title of one combined stick panel: the device name the browser reports for
+     that pair, falling back to STICKS 1/2 when no device answers it. */
+  function stickPanelDefaultTitle(index) {
+    const shared = window.TelemetryOverlayAxisMap;
+    const fallback = index === 0 ? 'STICKS 1' : 'STICKS 2';
+    if (typeof shared === 'undefined') return fallback;
+    const pads = browserPads();
+    const map = shared.mappingFor('', typedMap(), '', pads, padModeValue());
+    const pairs = shared.sticksFor(map, pads, shared.parseStick(typedPairs()), padModeValue());
+    const pair = pairs[index];
+    if (pair === undefined) return fallback;
+    const pad = pads[pair.device];
+    if (pad === undefined) return fallback;
+    const title = typeof shared.padTitle === 'function' ? shared.padTitle(pad) : String(pad.id === undefined ? '' : pad.id).trim();
+    return title === '' ? fallback : title;
+  }
+
+  function cardStickLabels() {
+    const defaults = [stickPanelDefaultTitle(0), stickPanelDefaultTitle(1)];
+    for (let i = 0; i < 2; i += 1) stickNameFields[i].placeholder = defaults[i];
+    const rows = [];
+    for (let i = 0; i < 2; i += 1) {
+      const typed = stickNameFields[i].value.trim();
+      const hidden = stickHideFields[i].checked;
+      const shown = hidden ? 'hidden on the wall' : (typed === '' ? defaults[i] + ' — device name' : typed + ' — renamed');
+      rows.push(['Stick inputs ' + (i + 1), shown, hidden ? 'warn' : (typed === '' ? 'dim' : 'ok')]);
+    }
+    return card('Stick panels', 'nav', [
+      paragraph('The two combined stick panels default their wall title to the controller name this browser reports. Type a name to rename one, or tick hide to leave it off the wall; an empty box keeps the device name (STICKS 1/2 when no device answers). The names and hide checks travel in the copied wall address.'),
+      stickLabelsHost,
+      pairList(rows),
+      block('Rotation axis panels are in the picker as ROT-X, ROT-Y and ROT-Z (roles rotX, rotY, rotZ), for rotation axes bound on any HOTAS device.','dim'),
+    ], 'sticklabels');
+  }
+
+  /* The HOTAS tab's short entry card: the reader is a page of its own, so the console links to
+     it directly instead of only framing the embedded demo inside Stick inputs. `demo=1` is the
+     reader's own synthetic controller fallback, `embed=1` its compact console look, and every
+     address carries the mapping and button list typed in the cards below. */
+  function cardHotasReader() {
+    const suffix = mappingQuery();
+    const join = function (path) {
+      if (suffix === '') return path;
+      return path + (path.includes('?') ? suffix : '?' + suffix.slice(1));
+    };
+    const full = join('/hotas');
+    const demo = join('/hotas?demo=1');
+    const embed = join('/hotas?embed=1');
+    const embedDemo = join('/hotas?embed=1&demo=1');
+    const links = document.createElement('div');
+    links.className = 'hotas-links';
+    links.appendChild(linkButton('open /hotas', full));
+    links.appendChild(linkButton('open demo (?demo=1)', demo));
+    links.appendChild(linkButton('open embedded (?embed=1)', embed));
+    links.appendChild(linkButton('open embedded demo (?embed=1&demo=1)', embedDemo));
+    const rows = [
+      ['Full page', full],
+      ['Demo', demo],
+      ['Embedded', embed],
+      ['Embedded demo', embedDemo],
+    ];
+    return card('HOTAS reader', 'nav', [
+      paragraph('`/hotas` is the stick reader: it reads the controllers this browser sees (the Gamepad API), because telemetry carries no raw stick axes. `?demo=1` shows the synthetic controller when no device is in reach; `?embed=1` draws the compact view the Stick inputs card frames below. Each link carries the mapping and button list typed in the cards below.'),
+      links,
+      pairList(rows),
+      block('The wall draws its own sticks and buttons from the same role table; `/hotas` is the live reader for this browser, not an OBS source.', 'dim'),
+    ], 'hotas-reader');
+  }
+
   function cardSticks() {
     const shared = window.TelemetryOverlayAxisMap;
     if (typeof shared === 'undefined') {
       return card('Stick inputs', 'dim', [block('The role table did not load, so no stick can be read or re-pointed.', 'bad')], 'sticks console-card-stick console-card-wide');
     }
+    syncStickStyleControls();
     const named = typedMap();
     const pairs = typedPairs();
     const src = '/hotas?demo=1&embed=1' + mappingQuery();
@@ -2034,17 +2804,20 @@
     frame.setAttribute('title', 'Stick inputs from this browser');
     frame.setAttribute('loading', 'lazy');
     const pads = browserPads();
+    const layout = shared.detectLayout(pads, padModeValue());
     /* The list and the framed reader are answers to one mapping, so the list is drawn from the
        same mapping the address the frame carries was built from. */
-    const map = shared.mappingFor('', named, '');
+    const map = shared.mappingFor('', named, '', pads, padModeValue());
     const deviceHost = document.createElement('div');
     deviceHost.setAttribute('class', 'device-list');
     for (let device = 0; device < pads.length; device += 1) {
       deviceCard(deviceHost, pads, map, device);
     }
+    const layoutWord = padModeValue() === 'auto' ? shared.describeLayout(layout) : shared.describeLayout(layout) + ' · set to ' + padModeValue();
     const rows = [
       ['Reader address', src, 'dim'],
       ['Devices here', pads.length === 0 ? 'none — the framed card is synthetic' : String(pads.length), pads.length === 0 ? 'warn' : 'ok'],
+      ['Stick layout', layoutWord, layout.mode === 'none' ? 'warn' : layout.mode === 'hotas' ? 'ok' : 'dim'],
       ['Controls moved', named === '' ? 'none — the standard layout' : named, named === '' ? 'dim' : 'ok'],
       /* Sticks the player named are a move too: the wall draws them, so the summary names them
          beside the roles, and a card that said "none — the standard layout" above a drawn extra
@@ -2071,24 +2844,27 @@
       },
     });
     return card('Stick inputs', 'nav', [
-      paragraph('Controllers this browser sees (Gamepad API; telemetry has no stick axes). The list shows each axis and its current role; unmapped axes can be named in a box below.'),
+      paragraph('Controllers this browser sees (Gamepad API; telemetry has no stick axes). Each stick can stay combined x/y (the default) or split into its two reactive axis bars; the split controls below write the same `+split`, `+h`/`+v`, `+rev` and `+end` words into the `?map=` address the copied links carry.'),
+      stickStyleHost,
       hotasRange,
+      padLayoutRow,
       deviceHost,
-      paragraph('Each box is one role. Type a raw index (`7`), another device\'s (`2/7`), a button (`b4` or `2/b4`), and add `+rev` to flip, `+end` for a lever resting at one end (0…100), or `+mid` for centre. Blank or `-` keeps the grey default.'),
+      paragraph('Each box is one role. Type a raw index (`7`), another device\'s (`2/7`), a button (`b4` or `2/b4`), and add `+rev` to flip, `+end` for a lever resting at one end (0…100), `+mid` for centre, or `+split` with `+h`/`+v` for a split stick axis. Blank or `-` keeps the grey default; with auto layout a two-device HOTAS puts the stick on the second physical device.'),
       block([
         'Examples — type in the box beside the role:',
         '  throttle · 2/7+end  →  throttle → 2/axis 7  reads from one end  (set by you)',
         '  rotZ · 2/0+rev      →  rotZ → 2/axis 0  reversed  (set by you)',
-        '  dpadUp · b12        →  dpadUp → button 12  (set by you)',
-        '  LS-Y · +rev         →  LS-Y → axis 1  reversed  (set by you)',
+        '  LS-X · +split+h     →  LS-X → axis 0  split horizontal bar  (set by you)',
+        '  LS-Y · +split+v+rev →  LS-Y → axis 1  split vertical bar, reversed  (set by you)',
         '',
         'Another stick · one pair per line:',
         '  4,5         draws a stick on device 1 axes 4 and 5',
         '  2/6,2/7     draws a stick on device 2 axes 6 and 7',
+        '  padmode=gamepad   switch from HOTAS devices to a gamepad\'s left/right sticks',
       ].join('\n')),
       controlHost,
       pairList(rows),
-      block('A device plugged in after load: press refresh. The same mapping is written into the framed reader and the copied overlay URLs. To show sticks on the wall, add a `sticks` panel from the picker — each panel answers the next controller in grid order and stays silent without one.'),
+      block('A device plugged in after load: press refresh. The same mapping is written into the framed reader and the copied overlay URLs. To show sticks on the wall, add `sticks 1`/`sticks 2` (2x2 combined), the `LS-X`/`LS-Y`/`RS-X`/`RS-Y` split-axis panels, or the `ROT-X`/`ROT-Y`/`ROT-Z` rotation panels from the picker — each can be moved independently on the layout map, and a split-axis panel is 2x1 or 1x2 with its orientation radio.'),
       frame,
     ], 'sticks console-card-stick console-card-wide');
   }
@@ -2103,36 +2879,26 @@
   function cardButtons() {
     const shared = window.TelemetryOverlayAxisMap;
     if (typeof shared === 'undefined') return card('Control panel buttons', 'dim', [block('The role table did not load, so no button list can be read. The wall paints no button chip.', 'bad')], 'buttons');
-    const typed = buttonsField.value;
-    const items = shared.parseButtonItems(typed);
+    const rowCount = syncButtonRows();
+    const items = readButtonItems();
     const rows = [];
-    /* The number in front of each line is the one the wall uses: cells answer the list in reading
-       order, top-left first, so the first word the player typed is the first chip and a player
-       moving a word down the list knows which chip moves with it. */
     for (let at = 0; at < items.length; at += 1) {
       const item = items[at];
       const answers = item.role === undefined ? `button ${item.index}` : item.role;
-      let detail = `${item.label} — answers ${answers}`;
-      if (item.truncated === true) detail += ' (shortened to 12)';
+      const key = item.role !== undefined ? item.role : (item.device !== undefined && Number(item.device) > 0 ? (Number(item.device) + 1) + '/' : '') + 'b' + item.index;
+      let detail = `${item.label} — ${key} (${answers})`;
+      if (item.truncated === true) detail += ' (shortened to ' + 24 + ')';
       if (item.gripUnknown === true) detail += ' (unknown grip → other)';
-      rows.push([`${at + 1}. ${item.grip}`, detail, item.truncated === true || item.gripUnknown === true ? 'warn' : 'ok']);
+      rows.push([`${at + 1}. pin ${at + 1}`, detail, item.truncated === true || item.gripUnknown === true ? 'warn' : 'ok']);
     }
-    /* A line that made no item is the player's own typing, so it gets said back rather than
-       dropped: a word with no `=` is a note in the field that never becomes a chip, and the only
-       way to tell the player their button is missing is to read the line they wrote. */
-    for (const line of typed.split('\n')) {
-      if (line.trim() === '' || shared.parseButtonItems(line).length > 0) continue;
-      rows.push([line.trim(), 'not a button — needs key=label, e.g. b5=fire', 'bad']);
-    }
-    if (items.length === 0 && rows.length === 0) {
-      rows.push(['nothing typed', 'the wall lights no button', 'dim']);
-    }
-    return card('Control panel buttons', 'nav', [
-      paragraph('One button per line: key=label — `b5=fire`, `12=landing gear`, `dpadUp=cart`, `2/b4=lights`. Key is a button number (`b5`/`12`, or `2/b5` for device 2) or a role from the mapping above; add `+left stick`/`+hat` only to group rows here. Labels cap at 12 letters.'),
-      pairList(rows),
-      buttonsField,
-      block('Each `buttons` panel answers the next line in typed order — add one per button from the picker. The list travels in the wall URL (`&buttons=`), and the reader lights the same names in the same order.'),
-    ], 'buttons');
+    const body = [
+      paragraph('One row per physical button. Type the action tied to that button beside its number, then tick `pin` to add it to the overlay — pinned buttons travel in the wall address (`&buttons=`) and light on their 3x2 Control panel buttons panel. A pinned button can carry up to 24 letters; `B 8` is the first controller\'s button 8, `2/B 4` the second controller\'s button 4.'),
+    ];
+    if (rowCount === 0) body.push(block('No controller buttons detected — connect a controller, press any button, then press refresh.', 'dim'));
+    body.push(buttonRowsHost);
+    if (items.length > 0) body.push(pairList(rows));
+    body.push(block('Each pinned button has its own 3x2 Control panel buttons panel (buttons, buttons_2, …) that can be moved around on the layout map; pinning the next button adds its panel in a free cell. Press pin again to unpin it from the overlay.'));
+    return card('Control panel buttons', 'nav', body, 'buttons');
   }
 
   function cardLinks(links) {
@@ -2146,14 +2912,15 @@
     /* the stick reader reads the controllers this browser sees, so its link is
        for whoever opened the console, not something to put in OBS */
     if (links.hotas) {
-      lines.push(['Stick inputs (this browser)', links.hotas]);
+      const hotasUrl = wallSuffix === '' ? links.hotas : links.hotas + (links.hotas.includes('?') ? wallSuffix : '?' + wallSuffix.slice(1));
+      lines.push(['Stick inputs (this browser)', hotasUrl]);
     }
     for (const name of data.saved) {
       lines.push([`Saved wall (${name})`, layoutOverlayUrl(name, links) + wallSuffix]);
     }
     /* Every address this card hands out carries a token, so none of it is printed sharp: each line
-       is a row with a sharp label, the address blurred, and a field that copies that one address.
-       A player's stream sees the rows and reads nothing. */
+       is a row with a sharp label, the address blurred, and a sharp [Copy to Clipboard] field that
+       copies that one address. A player's stream sees the rows and reads nothing. */
     const body = [];
     for (const pair of lines) body.push(printedAddress(pair[0], pair[1]));
     if (copyNote !== null && Date.now() - copyNote.at < 20000) body.push(block(copyNote.text, copyNote.tone));
@@ -2272,17 +3039,23 @@
       pairList(rows),
     ].filter(function (part) { return part !== undefined; });
     if (detail !== null) {
-      const offers = [];
+      const offers = document.createElement('dl');
       for (const offer of LAUNCH_OFFERS) {
-        offers.push([`At launch — ${offer.words}`, offer.mode === detail.mode ? 'what the next launch does now' : 'press its button', offer.mode === detail.mode ? 'ok' : 'dim']);
+        const term = document.createElement('dt');
+        term.textContent = `At launch — ${offer.words}`;
+        const choice = document.createElement('dd');
+        if (offer.mode === detail.mode) {
+          choice.textContent = 'what the next launch does now';
+          choice.setAttribute('data-tone', 'ok');
+        } else {
+          choice.appendChild(button(offer.label, function () {
+            void openPages(offer.mode);
+          }));
+        }
+        offers.appendChild(term);
+        offers.appendChild(choice);
       }
-      body.push(pairList(offers));
-      for (const offer of LAUNCH_OFFERS) {
-        if (offer.mode === detail.mode) continue;
-        body.push(button(offer.label, function () {
-          void openPages(offer.mode);
-        }));
-      }
+      body.push(offers);
     }
     const pageList = document.createElement('ul');
     for (const page of [['Console — this page', links.console], ['The wall', links.overlay]]) {
@@ -2299,20 +3072,14 @@
       anchor.setAttribute('class', 'censor');
       anchor.textContent = page[1];
       line.appendChild(anchor);
-      /* The address is on the page blurred, so the characters come from the row's own field —
-         the same press shape as every other printed address here. */
-      const field = document.createElement('input');
-      field.setAttribute('class', 'censor');
-      field.setAttribute('data-copy', 'url');
-      field.setAttribute('title', `Copy ${page[0]} address to the clipboard`);
-      field.setAttribute('placeholder', page[1]);
-      field.value = page[1];
-      field.addEventListener('click', async function () { copyAddress(field.value, page[0]); });
-      line.appendChild(field);
+      /* The address is on the page blurred, and the sharp [Copy to Clipboard] field beside it
+         copies that row's own address from its closure — the same press shape as every other
+         printed address here. */
+      line.appendChild(copyField(page[1], page[0]));
       pageList.appendChild(line);
     }
     if (pageList.hasChildNodes()) body.push(pageList);
-    body.push(block('Both addresses belong to this app: opening one is the same as the address the app handed its browser. Both are printed blurred, and each row has a field beside it: press the field and the address is on the clipboard. `OPEN_PAGES` in `.env` is where the next-launch choice starts — both, control, overlay or none — and `BROWSER_OPENER` is the program the app asks instead of the launcher of this machine; both are .env keys, and neither one is a token.'));
+    body.push(block('Both addresses belong to this app: opening one is the same as the address the app handed its browser. Both are printed blurred, and each row has a sharp [Copy to Clipboard] field beside it: press the field and the address is on the clipboard. `OPEN_PAGES` in `.env` is where the next-launch choice starts — both, control, overlay or none — and `BROWSER_OPENER` is the program the app asks instead of the launcher of this machine; both are .env keys, and neither one is a token.'));
     return card('Open in browser', detail !== null && detail.mode !== 'none' ? 'nav' : 'dim', body, 'pages');
   }
 
@@ -2320,6 +3087,7 @@
      never one of them, and never printed. */
   function cardUserCfg(lines) {
     return card('Game PC', 'warn', [
+      paragraph('Telemetry must be enabled in the game\'s FOIP menu, or in user.cfg with the server.game.telemetry.enabled = 1 line below; the other lines are all #optional.'),
       block(lines.join('\n')),
       paragraph('Telemetry is unencrypted: anyone on the LAN with your passphrase can read your game state. Keep trigger actions off.'),
     ]);
@@ -2871,7 +3639,10 @@
         row.field.placeholder = slot.text;
       }
       data.theme = answer;
-      swapCard('theme');
+      /* The browser-source address carries the colour pin, so the address cards and the Look
+         card's own copy block have to show the address this app now answers with. */
+      await refreshStatus();
+      paint(['theme', 'look', 'links']);
       return;
     }
     const reason = answer !== null && answer.error !== undefined ? String(answer.error) : `http ${response.status}`;
@@ -2935,39 +3706,78 @@
     },
   ];
 
-  function applyLookValue(word, value, previous, input, render) {
+  /* Every look edit goes through here so the three sliders, the reset button and the address
+     block cannot disagree: the app judges the numbers, answers its whole look payload, and the
+     cards read the app's own state only after it accepted. A refusal changes nothing. */
+  async function putLook(body) {
+    let response = null;
+    try {
+      response = await fetch(apiPath('look'), {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      return { ok: false, reason: 'the app did not answer' };
+    }
+    let answer = null;
+    try {
+      answer = await response.json();
+    } catch {
+      answer = null;
+    }
+    if (!response.ok || answer === null || answer.ok !== true) {
+      const reason = answer !== null && answer.error !== undefined
+        ? String(answer.error)
+        : `http ${response.status}`;
+      return { ok: false, reason: reason };
+    }
+    data.look = answer;
+    /* The copied addresses carry the look pin, so the app's state is read again before any card
+       prints the browser source. */
+    await refreshStatus();
+    return { ok: true };
+  }
+
+  async function applyLookValue(word, value, previous, input, render) {
     const restore = function () {
       if (input !== undefined && input !== null) input.value = String(previous);
       if (render !== undefined && render !== null) render(previous);
     };
-    const response = fetch(apiPath(`look?token=${encodeURIComponent(token)}`), {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ [word]: value }),
-    });
-    return response
-      .json()
-      .catch(function () { return null; })
-      .then(function (answer) {
-        if (answer === null || answer.ok !== true) {
-          restore();
-          const reason = answer !== null && answer.error !== undefined ? String(answer.error) : 'the app did not answer';
-          noteAction(`The look was not changed: ${reason}`, 'bad');
-          renderActions();
-          return false;
-        }
-        noteAction(
-          answer.note === undefined ? `The wall's look is now ${word} ${value}.` : String(answer.note),
-          'ok',
-        );
-        renderActions();
-        return true;
-      });
+    const hadFocus = input !== undefined && input !== null && document.activeElement === input;
+    const result = await putLook({ [word]: value });
+    if (!result.ok) {
+      restore();
+      noteAction(`The look was not changed: ${result.reason}`, 'bad');
+      renderActions();
+      return false;
+    }
+    noteAction(`The wall's look is now ${word} ${value}.`, 'ok');
+    /* The look and the colour cards both print the pinned browser-source address, so all three
+       cards read the same moved state; keyboard focus returns to the slider just used. */
+    paint(['look', 'theme', 'links']);
+    if (hadFocus) {
+      const next = document.querySelector(`input[data-range="${word}"]`);
+      if (next !== null) next.focus();
+    }
+    return true;
+  }
+
+  async function resetLook() {
+    const result = await putLook({ reset: true });
+    if (!result.ok) {
+      noteAction(`The look was not reset: ${result.reason}`, 'bad');
+      renderActions();
+      return;
+    }
+    noteAction('The wall paints the stock look again.', 'ok');
+    paint(['look', 'theme', 'links']);
   }
 
   function lookSlider(field, word, payload, format) {
     const bound = payload[field];
-    if (bound === undefined) {
+    const current = payload.values === undefined ? undefined : payload.values[field];
+    if (bound === undefined || current === undefined) {
       return paragraph(`The app did not report bounds for ${word}, so this page cannot offer it.`);
     }
     return rangeControl({
@@ -2975,7 +3785,7 @@
       min: Number(bound.min),
       max: Number(bound.max),
       step: Number(bound.step),
-      value: Number(payload.values[field]),
+      value: Number(current),
       label: `${word} — the app's own range, ${bound.min} to ${bound.max} in steps of ${bound.step}.`,
       format: format,
       commit: function (value, input, render, previous) {
@@ -2984,55 +3794,36 @@
     });
   }
 
-  /* The address block, shared by the look and the colour cards: the wall's own address plus the
-     pins this app would answer with, so one copy carries the look AND the colours AND the layout
-     a player chose, and the paste needs nothing but itself. */
-  function wallPinBlock(card, data, label) {
-    const pins = [];
-    if (data.layout !== null && data.layout !== undefined && data.layout.pinned !== undefined) {
-      pins.push(`layout=${data.layout.pinned}`);
-    }
-    if (data.wall !== undefined && data.wall !== '') pins.push(data.wall);
-    const composed = pins.length === 0 ? '' : `&${pins.join('&')}`;
-    const base = data.links === undefined || data.links.overlay === undefined ? '' : data.links.overlay;
+  /* The browser-source address with whatever pins this app answers with now. The server's
+     `lookSuffix()` composes `wallrgb=` and `look=` in `data.links.overlay`, so this block only
+     prints that address through the same blurred row and copy field every token-bearing address
+     uses, plus any mapping or buttons the player typed. It never invents a second pin source. */
+  function wallPinBlock(host) {
+    const links = data.links;
+    const base = links === null || links === undefined || links.overlay === undefined ? '' : links.overlay;
     if (base === '') {
-      paragraph('The page was not given the wall address, so it cannot offer an address to copy.', 'warn');
+      host.appendChild(paragraph('The page was not given the wall address, so it cannot offer an address to copy.'));
       return;
     }
-    paragraph(
-      composed === ''
-        ? 'The wall address, with the wall this machine has chosen. Nothing else was pinned — this machine has no colour or look to carry yet.'
-        : `The wall address — copy or press. Pasting it into OBS opens the wall in this browser and reads back exactly the ${label} this machine holds.`,
-      'nav',
-    );
-    const row = document.createElement('div');
-    row.className = 'console-wall-pin';
-    printedAddress(card, 'Wall address with its pins', `${base}${composed}`);
-    const text = document.createElement('span');
-    text.textContent = `${base}${composed}`;
-    row.appendChild(text);
-    paragraph(row, 'nav');
-    if (composed !== '') {
-      button(
-        'copy the whole address',
-        function () { void copyLink(`${base}${composed}`, 'wall address with its pins'); },
-      );
-    }
-    paragraph(
-      `A pinned address is the whole record of this look — nothing is remembered in the browser, so a paste needs the address and nothing else. Pressing copy puts it on your clipboard.`,
-      'ink-dim',
-    );
+    const url = base + mappingQuery();
+    const pinned = /[?&](wallrgb|look)=/.test(base);
+    host.appendChild(paragraph(
+      pinned
+        ? 'The browser source below carries the colours and look this machine moved from stock as pins. Pasting it into OBS opens that wall in those values, without changing another wall.'
+        : 'The browser source below is this machine\'s wall address. Nothing moved from stock is pinned yet, so it opens the shipped colours and look.',
+    ));
+    host.appendChild(printedAddress('Browser source with pins', url));
   }
 
   function cardLook(payload) {
     if (payload === null) {
-      return card('Look', 'warn', [paragraph('The app did not answer the look — no number is shown, and the wall paints its own defaults.', 'warn')]);
+      return card('Look', 'warn', [paragraph('The app did not answer the look — no number is shown, and the wall paints its own defaults.')]);
     }
     const rows = [];
     for (const row of LOOK_ROWS) {
       const bound = payload[row.field];
-      const value = payload.values[row.field];
-      const detail = bound === undefined
+      const value = payload.values === undefined ? undefined : payload.values[row.field];
+      const detail = bound === undefined || value === undefined
         ? 'the app did not report its range'
         : `${row.meaning(Number(value))} Its range is ${bound.min} to ${bound.max} in steps of ${bound.step}.`;
       rows.push([row.label, detail, 'dim']);
@@ -3041,17 +3832,21 @@
     body.push(
       paragraph(
         'Press a slider and release it where you want — the value is sent when you let go, never while the pointer is held, and a value the app refuses is put back with its reason.',
-        'nav',
       ),
     );
     for (const row of LOOK_ROWS) {
       body.push(lookSlider(row.field, row.word, payload, row.format));
     }
-    const note = document.createElement('p');
-    note.textContent = 'An accent edge always keeps its accent colour — the slider moves its strength, and only its strength.';
-    body.push(note);
-    wallPinBlock(card, payload, 'look and colours');
-    return card('Look', 'nav', body);
+    body.push(paragraph('An accent edge always keeps its accent colour — the slider moves its strength, and only its strength.'));
+    body.push(block(payload.stock === true
+      ? 'The wall paints the stock look.'
+      : 'The wall paints a look you set. The button below returns the stock look.'));
+    body.push(button('look back to stock', function () { void resetLook(); }));
+    const pinHost = document.createElement('div');
+    pinHost.className = 'console-wall-pin';
+    wallPinBlock(pinHost);
+    body.push(pinHost);
+    return card('Look', payload.stock === true ? 'nav' : 'warn', body);
   }
 
   function cardTheme(theme) {
@@ -3092,6 +3887,10 @@
     body.push(button('wall colours back to stock', function () {
       void sendThemeColors({ reset: true });
     }));
+    const pinHost = document.createElement('div');
+    pinHost.className = 'console-wall-pin';
+    wallPinBlock(pinHost);
+    body.push(pinHost);
     return card('Wall colours', theme.stock === true ? 'nav' : 'warn', body, 'theme-card');
   }
 
@@ -3187,14 +3986,15 @@
     return card('Mock replay', mock.enabled ? 'warn' : 'nav', body, 'console-card-wide');
   }
 
-  /* The on-foot display switch: ship-only panels (the ship's flight, shields, hull, power,
-     weapons and annunciator readings) leave the wall while the player is on foot, without
-     changing the layout or hiding suit, helmet, figure or browser panels. */
-  async function setOnFoot(hideShip) {
+  /* The on-foot display switches: ship-only panels (the ship's flight, shields, hull, power,
+     weapons and annunciator readings) leave the wall while the player is on foot, while the
+     independent always-show checkbox keeps the 2x2 ship/pilot hologram on screen. Neither changes
+     the layout; suit, helmet and browser panels always stay. */
+  async function setOnFoot(change) {
     const response = await fetch(apiPath('on-foot'), {
       method: 'PUT',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-      body: JSON.stringify({ hideShip: hideShip }),
+      body: JSON.stringify(change),
     });
     let answer = null;
     try {
@@ -3219,22 +4019,33 @@
       return card('On foot', 'dim', [block('this app has no on-foot switch — every panel stays on the wall', 'dim')]);
     }
     const hide = onFoot.hideShip === true;
+    const holo = onFoot.alwaysShowHolo === true;
+    const show = !hide;
     const now = status.mode === 'foot'
-      ? (hide ? 'on foot — ship-only panels are hidden now' : 'on foot — every panel is still painted')
+      ? (hide
+          ? (holo ? 'on foot — ship-only panels are hidden; the pilot hologram stays' : 'on foot — ship-only panels are hidden now')
+          : 'on foot — every panel is still painted')
       : status.mode === 'ship'
-        ? 'in a ship — the switch waits for on foot'
+        ? 'in a ship — the switches wait for on foot'
         : 'no actor — nothing is hidden right now';
     const rows = [
-      ['Hide ship panels on foot', hide ? 'ON — ship-only panels leave the wall on foot' : 'off — every panel stays on the wall', hide ? 'ok' : 'dim'],
+      ['Show ship panels on foot', show ? 'on — every panel stays on the wall on foot' : 'off — ship-only panels leave the wall on foot', show ? 'ok' : 'dim'],
+      ['Always show ship/pilot holo', holo ? 'on — the 2x2 hologram stays on screen on foot' : 'off — the hologram follows the ship-panel switch', holo ? 'ok' : 'dim'],
       ['Right now', now, hide && status.mode === 'foot' ? 'warn' : 'dim'],
     ];
+    const controls = document.createElement('div');
+    controls.className = 'console-check-row';
+    controls.appendChild(checkControl('Show ship panels on foot', show, 'on-foot-show-ship', function (checked) {
+      void setOnFoot({ hideShip: !checked });
+    }));
+    controls.appendChild(checkControl('always show ship/pilot holo', holo, 'always-show-holo', function (checked) {
+      void setOnFoot({ alwaysShowHolo: checked });
+    }));
     const body = [
       pairList(rows),
-      block('Ship-only readings are the vehicle, weapon and turret fields: flight, shields, hull, power and annunciators. Suit, helmet, figure and player panels stay.', 'dim'),
+      controls,
+      block('Ship-only readings are the flight, nav, ship, power, annunciators and weapons telemetry groups. Location, suit vitals, environment, helmet, diagnostics and player panels stay. Always show ship/pilot holo keeps the 2x2 square on foot and swaps it to the pilot hologram.', 'dim'),
     ];
-    body.push(button(hide ? 'show ship panels on foot' : 'hide ship panels on foot', function () {
-      void setOnFoot(!hide);
-    }));
     return card('On foot', hide ? 'foot' : 'nav', body);
   }
 
@@ -3328,7 +4139,7 @@
        fed, so the card and the wall cannot disagree about whether a reading came from the game. */
     mock: function () { return cardMock(data.status.mock); },
     onfoot: function () { return cardOnFoot(data.status); },
-    coverage: function () { return cardCoverage(data.status.coverage, data.status.unplaced, data.status.noData); },
+    coverage: function () { return cardCoverage(data.status.coverage); },
     /* The editor's own document, not the last one fetched: a committed drag or a pulled preset
        changes the wall before the next refresh arrives, and the map must show what was saved. */
     layout: function () {
@@ -3351,12 +4162,17 @@
     cfg: function () { return cardUserCfg(data.status.userCfg); },
     /* Rebuilt on refresh so a controller plugged in after load is picked up and the framed
        reader re-reads the Gamepad API; between refreshes the frame keeps its own tick. */
+    reader: function () { return cardHotasReader(); },
     sticks: function () { return cardSticks(); },
+    sticklabels: function () { return cardStickLabels(); },
     buttons: function () { return cardButtons(); },
     /* Rebuilt from the app's answer for the palette — both `GET /theme` at launch and the
        `PUT /api/theme` replies — so the card always shows the colours the wall is painted in,
        never what the page last asked for. */
     theme: function () { return cardTheme(data.theme); },
+    /* The look numbers beside the colours, read from `GET /api/look` at launch and refresh and
+       left untouched by a failed edit until the app accepts the new value. */
+    look: function () { return cardLook(data.look); },
     /* Rebuilt on refresh from the app's own answer — the two files beside the code — so the card
        and the alert at the top of the page read one version truth, never two. */
     update: function () { return cardUpdate(data.status.update); },
@@ -3365,29 +4181,32 @@
     feed: function () { return cardFeed(data.status.log, data.events); },
   };
 
-  /* The four groups, in the player's reading order: Overlay is the wall itself — what the app did
+  /* The five groups, in the player's reading order: Overlay is the wall itself — what the app did
      with this machine's browser and the addresses to reach the pages, the map, the panel
-     list, the coverage cost, the addresses to copy — so they are the first thing on the page at
-     1080p. Settings is everything the player configures about what the wall shows: the stick
-     boxes, the button list, the mock switch, the on-foot switch, the wall colours, the hull caches,
-     the game PC's own lines, and whether this build is the newest one published. Connections & logs
-     is the feeds, the record and the archive. Dashboard is the reading of the session itself — what
-     the game logged as missions, objectives, contracts and notices, and what it said about the
-     player's damage — beside the two log cards, which live here rather than in Connections & logs
-     so one card ever reads a feed. The flat order is each group's order, so `cardOrder`,
-     the dismissal and the grips all keep working — a grip can
-     only drag a card over the cards of its own group, because the other groups are hidden. */
+     list, the coverage cost, the addresses to copy, the wall colours and Look — so they are the
+     first thing on the page at 1080p. Settings is everything the player configures about what
+     the overlay does: the mock switch, the on-foot switch, the launch choice, the hull caches,
+     and whether this build is the newest one published. HOTAS holds the stick reader link, the
+     stick boxes and the button list.
+     Connections & logs is the feeds, the game PC's own lines, the record and the archive.
+     Dashboard is the reading of the session itself — what the game logged as missions,
+     objectives, contracts and notices, and what it said about the player's damage — beside the
+     two log cards, which live here rather than in Connections & logs so one card ever reads a
+     feed. The flat order is each group's order, so `cardOrder`, the dismissal and the grips all
+     keep working — a grip can only drag a card over the cards of its own group, because the
+     other groups are hidden. */
   const TAB_CARDS = {
-    overlay: ['layout', 'picker', 'coverage', 'links'],
-    settings: ['sticks', 'buttons', 'mock', 'onfoot', 'openpages', 'theme', 'models', 'cfg', 'update'],
-    data: ['telemetry', 'attitude', 'consent', 'db', 'trends', 'sessions'],
+    overlay: ['layout', 'picker', 'coverage', 'links', 'theme', 'look'],
+    settings: ['mock', 'onfoot', 'openpages', 'models', 'update'],
+    hotas: ['reader', 'sticks', 'sticklabels', 'buttons'],
+    data: ['telemetry', 'attitude', 'consent', 'db', 'cfg', 'trends', 'sessions'],
     dashboard: ['feed', 'log', 'events'],
   };
   const CARD_TABS = {};
   for (const tabName of Object.keys(TAB_CARDS)) {
     for (const cardKey of TAB_CARDS[tabName]) CARD_TABS[cardKey] = tabName;
   }
-  const CARD_ORDER = TAB_CARDS.overlay.concat(TAB_CARDS.settings).concat(TAB_CARDS.data).concat(TAB_CARDS.dashboard);
+  const CARD_ORDER = TAB_CARDS.overlay.concat(TAB_CARDS.settings).concat(TAB_CARDS.hotas).concat(TAB_CARDS.data).concat(TAB_CARDS.dashboard);
 
   /* The cards an edit repaints directly. The console never repaints on a timer: the full page
      is built once at launch and again only when the refresh button is pressed, while an edit
@@ -3542,9 +4361,9 @@
       note.setAttribute('data-tone', 'bad');
       const coverage = data.status.coverage;
       const why = coverage.maxSlots !== null && coverage.maxSlots !== undefined
-        ? `The wall has ${coverage.slots} slots, over its ${coverage.maxSlots}-slot limit.`
-        : 'The wall paints more than the percentage cap.';
-      note.textContent = `${why} Shrink a span, drop a panel, raise the slot limit, or lower CELL.`;
+        ? 'hard slot limit reached - raise coverage or slot max in settings'
+        : 'hard percentage coverage limit reached - raise coverage or slot max in settings';
+      note.textContent = why;
       actions.appendChild(note);
     }
     if (data.status.db.enabled && !data.status.db.ok) {
@@ -3620,6 +4439,7 @@
     links: null,
     saved: [],
     theme: null,
+    look: null,
     logHistory: null,
   };
 
@@ -3672,6 +4492,10 @@
        the app always answers, shipped values and all. */
     const theme = await grab('theme');
     if (theme !== null) data.theme = theme;
+    /* The look numbers and their bounds, read from the app so a slider's range is the server's
+       own and the values arrive as the values the wall paints now. */
+    const look = await grab('look');
+    if (look !== null) data.look = look;
     const catalogue = await grab('catalogue');
     const labels = {};
     if (catalogue !== null) {
@@ -4267,6 +5091,9 @@
       signature += '\u0000' + control.field.value;
     }
     signature += '\u0000' + stickField.value;
+    signature += '\u0000' + padModeField.value;
+    for (const field of stickNameFields) signature += '\u0000' + field.value;
+    for (const field of stickHideFields) signature += '\u0000' + (field.checked ? '1' : '0');
     /* The colour boxes are typed fields too: a pause after typing `#ff9a3c` into one is what
        sends it, the same as a pause after typing a button list. */
     for (const name in themeRows) {
@@ -4285,8 +5112,11 @@
     swapCard('buttons');
     /* The stick card carries both the typed mapping and the copied address, and the links card
        carries the same address for OBS: rebuilding only one of them would leave the other
-       quoting a mapping the card above no longer shows. */
+       quoting a mapping the card above no longer shows. The HOTAS reader card's links carry the
+       same typed mapping and button list, so they rebuild with it. */
     swapCard('sticks');
+    swapCard('sticklabels');
+    swapCard('reader');
     swapCard('links');
     /* Typed colours are a request to the app, not a new address: the card sends only the boxes
        whose text differs from the colour beside them, and repaints from the answer. */

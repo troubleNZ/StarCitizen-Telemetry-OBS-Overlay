@@ -62,7 +62,15 @@
      who only wants to move the throttle types. The page then prints the mapping it is using, so
      "the axis under my thumb is AX 5" is answerable on the page rather than in a manual. */
   const AxisMap = window.TelemetryOverlayAxisMap;
-  const AXIS = AxisMap.mappingFor(queryFlag('axes'), queryFlag('map'), queryFlag('invert'));
+  const axesQuery = queryFlag('axes');
+  const mapQuery = queryFlag('map');
+  const invertQuery = queryFlag('invert');
+  const padModeRequest = queryFlag('padmode');
+  /* The mapping is recalculated each tick once the detected devices are known: a dual-device HOTAS
+     maps its stick to the second physical device rather than treating it as a second gamepad stick.
+     An explicit `?map=`/`?axes=` move still wins over the detected default. */
+  let AXIS = AxisMap.mappingFor(axesQuery, mapQuery, invertQuery, [], padModeRequest);
+  let currentLayout = AxisMap.detectLayout([], padModeRequest);
 
   /* Extra sticks: `?stick=4,5+1/6,1/7` says a hat sits on axes 4 and 5, or that a second
      device's pair answers a stick — the shared table parses it the way it parses `map=`, because
@@ -116,6 +124,7 @@
   }
 
   const mappingHost = document.getElementById('mapping');
+  let lastMappingKey = '';
 
   function svgElement(tag, attrs, parent) {
     const element = document.createElementNS(SVG_NS, tag);
@@ -169,7 +178,66 @@
     if (typeof raw === 'number') {
       return isFinite(raw) && raw > 0.5;
     }
+    /* Real Gamepad API buttons are objects ({pressed, touched, value}); the synthetic pad uses
+       booleans. Both answer through this one check. */
+    if (raw !== null && typeof raw === 'object') {
+      if (raw.pressed === true) return true;
+      if (typeof raw.value === 'number' && isFinite(raw.value)) return raw.value > 0.5;
+    }
     return false;
+  }
+
+  /* One reactive axis strip, shared by the standalone axis rows below the sticks and the split-x/y
+     view of a stick. `orient` is the player's radio choice: horizontal is the strip as it always
+     was, vertical is the same bar turned upright. */
+  function renderAxisStrip(row, mods, value, orient) {
+    const vertical = orient === 'v';
+    const strip = makeElement('div', 'axis-strip', row);
+    if (vertical) strip.setAttribute('data-orient', 'v');
+    if (mods.end) strip.setAttribute('data-scale', 'end');
+    const readout = makeElement('div', 'axis-value', row);
+    if (vertical) {
+      const zero = makeElement('i', 'axis-strip-zero', strip);
+      zero.setAttribute('style', mods.end ? 'left:0;right:0;bottom:0;width:auto;height:1px' : 'left:0;right:0;top:50%;width:auto;height:1px');
+      if (mods.end) {
+        const percent = (value + 1) / 2;
+        if (percent > 0.001) {
+          const fill = makeElement('i', 'axis-strip-fill', strip);
+          fill.setAttribute('data-side', 'vend');
+          fill.setAttribute('style', 'left:0;right:0;bottom:0;height:' + (percent * 100).toFixed(1) + '%');
+        }
+        sayText(readout, value.toFixed(2) + '  ' + (percent * 100).toFixed(0) + '%');
+      } else {
+        const percent = Math.abs(value) * 0.5;
+        if (percent > 0.001) {
+          const fill = makeElement('i', 'axis-strip-fill', strip);
+          fill.setAttribute('data-side', 'vnav');
+          fill.setAttribute('style', value >= 0
+            ? 'left:0;right:0;bottom:50%;height:' + (percent * 100).toFixed(1) + '%'
+            : 'left:0;right:0;top:50%;height:' + (percent * 100).toFixed(1) + '%');
+        }
+        sayText(readout, value.toFixed(2));
+      }
+      return;
+    }
+    if (mods.end) {
+      const percent = (value + 1) / 2;
+      makeElement('i', 'axis-strip-zero', strip);
+      if (percent > 0.001) {
+        const fill = makeElement('i', 'axis-strip-fill', strip);
+        fill.setAttribute('data-side', 't');
+        fill.setAttribute('style', 'width: ' + (percent * 100).toFixed(1) + '%');
+      }
+      sayText(readout, value.toFixed(2) + '  ' + (percent * 100).toFixed(0) + '%');
+    } else {
+      makeElement('i', 'axis-strip-zero', strip);
+      if (Math.abs(value) > 0.001) {
+        const fill = makeElement('i', 'axis-strip-fill', strip);
+        fill.setAttribute('data-side', value < 0 ? 'l' : 'r');
+        fill.setAttribute('style', 'width: ' + (Math.abs(value) * 50).toFixed(1) + '%');
+      }
+      sayText(readout, value.toFixed(2));
+    }
   }
 
   function gamepadList() {
@@ -257,6 +325,31 @@
     const cap = makeElement('div', 'stick-cap', box);
     sayText(cap, 'axis ' + (pair.device + 1) + ' · x' + pair.horizontal.axis + ' y' + pair.vertical.axis
       + (pair.vertical.device === pair.device ? '' : ' · y on ' + (pair.vertical.device + 1)));
+    /* Split x/y: this stick's graph becomes two reactive axis bars instead of the knob. The
+       orientation, reverse and +end flags are the same mapping words the wall reads. */
+    if (pair.split === true && pair.horizontal.axisRole !== null && pair.horizontal.axisRole !== undefined) {
+      const split = makeElement('div', 'stick-split', box);
+      for (const role of [pair.horizontal.axisRole, pair.vertical.axisRole]) {
+        const mapped = AXIS[role];
+        const pad = padFor(Number(mapped.device));
+        if (pad === null) continue;
+        const one = makeElement('div', 'split-axis', split);
+        const orient = mapped.orient === 'v' ? 'v' : 'h';
+        one.setAttribute('data-orient', orient);
+        const label = makeElement('div', 'axis-label', one);
+        sayText(label, role + ' · ' + mapped.name + ' · ' + (mapped.device === 0 ? '' : (mapped.device + 1) + '/') + 'AX ' + mapped.axis
+          + (mapped.invert ? ' · reversed' : '') + (mapped.zero === 'end' ? ' · from one end' : ''));
+        const row = makeElement('div', 'axis split-row', one);
+        row.setAttribute('data-orient', orient);
+        renderAxisStrip(row, { invert: mapped.invert === true, end: mapped.zero === 'end' }, axisRead(pad, mapped.axis, mapped.invert === true), orient);
+        const sub = makeElement('div', 'stick-sub', one);
+        const moves = pair.horizontal.names.concat(pair.vertical.names.filter(function (name) {
+          return pair.horizontal.names.indexOf(name) < 0;
+        }));
+        sayText(sub, (moves.length === 0 ? 'nothing mapped' : moves.join(' + ')) + '  · ' + role);
+      }
+      return;
+    }
     const svg = svgElement('svg', { viewBox: '0 0 ' + STICK_SIZE + ' ' + STICK_SIZE }, box);
     svgElement('rect', { class: 'frame', x: 4, y: 4, width: STICK_SIZE - 8, height: STICK_SIZE - 8, rx: 10 }, svg);
     svgElement('line', { class: 'guide', x1: 14, y1: STICK_CENTER, x2: STICK_SIZE - 14, y2: STICK_CENTER }, svg);
@@ -311,31 +404,7 @@
       const row = makeElement('div', 'axis', parent);
       const label = makeElement('div', 'axis-label', row);
       sayText(label, 'AX ' + index + (owners.length === 0 ? ' — unmapped' : ' · ' + owners.join(' + ')) + (mods.invert ? ' · reversed' : '') + (mods.end ? ' · from one end' : ''));
-      const strip = makeElement('div', 'axis-strip', row);
-      /* Where the strip calls zero is the player's answer, not the device's: a lever resting at
-         the bottom of its slot reads from one end, and `+end` says so for any index. */
-      if (mods.end) {
-        strip.setAttribute('data-scale', 'end');
-      }
-      const readout = makeElement('div', 'axis-value', row);
-      if (mods.end) {
-        const percent = (value + 1) / 2;
-        makeElement('i', 'axis-strip-zero', strip);
-        if (percent > 0.001) {
-          const fill = makeElement('i', 'axis-strip-fill', strip);
-          fill.setAttribute('data-side', 't');
-          fill.setAttribute('style', 'width: ' + (percent * 100).toFixed(1) + '%');
-        }
-        sayText(readout, value.toFixed(2) + '  ' + (percent * 100).toFixed(0) + '%');
-      } else {
-        makeElement('i', 'axis-strip-zero', strip);
-        if (Math.abs(value) > 0.001) {
-          const fill = makeElement('i', 'axis-strip-fill', strip);
-          fill.setAttribute('data-side', value < 0 ? 'l' : 'r');
-          fill.setAttribute('style', 'width: ' + (Math.abs(value) * 50).toFixed(1) + '%');
-        }
-        sayText(readout, value.toFixed(2));
-      }
+      renderAxisStrip(row, mods, value, 'h');
     }
   }
 
@@ -423,7 +492,10 @@
      device answers — a two-device HOTAS gets its words on the card of the control they sit on. */
   function buildNamedButtons(parent, device, items) {
     const mine = items.filter(function (item) {
-      return Number(item.device === undefined ? 0 : item.device) === Number(device);
+      const at = item.role !== undefined && AXIS[item.role] !== undefined
+        ? Number(AXIS[item.role].device)
+        : Number(item.device === undefined ? 0 : item.device);
+      return at === Number(device);
     });
     if (mine.length === 0) {
       return;
@@ -485,32 +557,55 @@
     buildNamedButtons(card, device, namedButtons);
   }
 
+  /* The notice is a standing message, not a per-tick readout: `sayText` appends, so writing it
+     every 50 ms would grow the red line forever. Set it only when its words change, once, and
+     leave it in place until a different state (or a real device) clears it. */
+  let noticeText = '';
+
+  function setNotice(text) {
+    if (text === noticeText) return;
+    noticeText = text;
+    while (notice.firstChild !== null) {
+      notice.removeChild(notice.firstChild);
+    }
+    if (text === '') {
+      notice.hidden = true;
+      return;
+    }
+    sayText(notice, text);
+    notice.hidden = false;
+  }
+
   function render() {
     const found = gamepadList();
     /* Real devices first, the synthetic one only when there is nothing else to show. */
     const pads = found.length > 0 ? found : demoRequested ? [syntheticPad(Date.now())] : [];
-    notice.hidden = true;
+    /* Recalculate the layout defaults before drawing: the browser list is the only source of
+       which devices are present, and the synthetic pad is a single standard layout. */
+    AXIS = AxisMap.mappingFor(axesQuery, mapQuery, invertQuery, pads, padModeRequest);
+    currentLayout = AxisMap.detectLayout(pads, padModeRequest);
+    const mappingKey = JSON.stringify(AXIS) + '|' + AxisMap.describeLayout(currentLayout);
+    if (mappingKey !== lastMappingKey) {
+      lastMappingKey = mappingKey;
+      describeMapping();
+    }
     while (padsHost.firstChild !== null) {
       padsHost.removeChild(padsHost.firstChild);
     }
     if (pads.length === 0) {
-      notice.hidden = false;
-      sayText(notice, 'No controller in reach of this browser. The Gamepad API stays quiet until a real device has been seen — press any button once, and the card appears on the next tick. Add ?demo=1 to the page address to watch the synthetic one.');
+      setNotice('No controller in reach of this browser. The Gamepad API stays quiet until a real device has been seen — press any button once, and the card appears on the next tick. Add ?demo=1 to the page address to watch the synthetic one.');
       return;
     }
+    /* A page that is already running never re-asks the browser for devices that appeared after
+       it started, so the honest instruction is the one the console repeats: reload. */
+    setNotice(found.length === 0 ? 'The card above is synthetic — nothing in this browser reports a device yet. Connect one and reload the page, and the real one takes its place.' : '');
     /* The pairs are the shared table's answer for the devices this tick sees, so a device nobody
        mapped still gets its own axes two at a time and a two-device HOTAS gets one card per
        control rather than one card that only answers the first. */
     currentPads = pads;
-    const pairs = AxisMap.sticksFor(AXIS, pads, extraSticks);
+    const pairs = AxisMap.sticksFor(AXIS, pads, extraSticks, padModeRequest);
     for (let device = 0; device < pads.length; device += 1) {
       buildCard(padsHost, device, pairs);
-    }
-    /* A page that is already running never re-asks the browser for devices that appeared after
-       it started, so the honest instruction is the one the console repeats: reload. */
-    if (found.length === 0) {
-      notice.hidden = false;
-      sayText(notice, 'The card above is synthetic — nothing in this browser reports a device yet. Connect one and reload the page, and the real one takes its place.');
     }
   }
 
@@ -542,13 +637,18 @@
       line.appendChild(document.createTextNode('button ' + item.label + ' → ' + itemKey(item) + '  (' + item.grip + ')'));
       mappingHost.appendChild(line);
     }
+    const layoutLine = document.createElement('div');
+    sayText(layoutLine, 'layout → ' + AxisMap.describeLayout(currentLayout));
+    mappingHost.appendChild(layoutLine);
     const how = document.createDocumentFragment();
     for (const line of [
       'Syntax — nothing is stored; the address is the setting:',
+      '  padmode=hotas|gamepad|auto  choose one panel per flight device or a gamepad\'s left/right sticks',
       '  map=role=index[,role=index…]   move roles; 2/7 = device 2 axis 7; b4 = button; 2/b4 = device 2 button 4',
       '  +rev flips an axis; +end rests at one end (strip 0…100); +mid is the default centre; +rev alone keeps the default axis',
+      '  +split+h or +split+v: split a stick into horizontal/vertical axis bars; h/v chooses each bar orientation',
       '  stick=4,5+2/6,2/7              draw extra sticks on named axis pairs; invert=rotY,throttle flips named roles',
-      '  buttons=b5=fire+left stick,12=landing gear,2/b4=lights+throttle   key=label[+grip]; labels cap at 12 letters',
+      '  buttons=b5=fire+left stick,12=landing gear,2/b4=lights+throttle   key=label[+grip]; labels cap at 24 letters',
       'Examples:',
       '  ?map=throttle=2/7+end    →  throttle → 2/axis 7  reads from one end  (set by you)',
       '  ?map=rotZ=2/0+rev        →  rotZ → 2/axis 0  reversed  (set by you)',
@@ -562,7 +662,6 @@
     mappingHost.appendChild(how);
   }
 
-  describeMapping();
   render();
   setInterval(render, TICK_MS);
 })();

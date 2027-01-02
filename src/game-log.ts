@@ -70,6 +70,8 @@ export interface GameLogInfo {
   shipDamageLines: string[];
   /** Lines that reported injury to the player's suit or body, verbatim. */
   suitDamageLines: string[];
+  /** Structured injuries parsed from the game's own medical notices, one per body part. */
+  injuries: InjuryRecord[];
   /** The same damage marks in structured form: time, ship/suit, and the verbatim line. */
   damage: DamageRecord[];
   /** The mission record — contracts, mission and objective states, zone and comms notices —
@@ -134,6 +136,21 @@ export interface DamageRecord {
   line: string;
 }
 
+/** The body parts the game's medical notices name, in the pilot hologram's vocabulary. */
+export const INJURY_PARTS = ['head', 'torso', 'left_arm', 'right_arm', 'left_leg', 'right_leg'] as const;
+export type InjuryPart = typeof INJURY_PARTS[number];
+
+/** One injury the game's log reported. The latest record per part is kept until the file changes. */
+export interface InjuryRecord {
+  at: number;
+  part: InjuryPart;
+  /** minor, moderate, severe or critical (or unknown when the notice names none). */
+  severity: string;
+  /** The medical tier the notice named: 1 the best, 3 a med pen; 0 when the line named none. */
+  tier: number;
+  line: string;
+}
+
 /* The cap on kept records. A long session logs a few hundred mission lines; the card shows
    the newest rows of the list, and the list stays oldest-first so the story reads in order. */
 const FEED_CAP = 400;
@@ -141,7 +158,7 @@ const FEED_CAP = 400;
 /** Tags that name damage to the ship or to the player. Nothing here guesses. */
 const DAMAGE_TAGS = /(?:^|::)(?:Damage|Damaged|Destroyed|Wrecked|Exploded)$/;
 const SHIP_DAMAGE_WORDS = /\b(?:hull|ship|shield|armor)\b.*\bdamage\b|\bdamage\b.*\b(?:hull|ship|shield|armor)\b/i;
-const SUIT_DAMAGE_WORDS = /\b(?:suit|injury|injuri[sz]ed?|medical|body|helmet)\b/i;
+const SUIT_DAMAGE_WORDS = /\b(?:suit|injury|injuri[sz]ed?|trauma|medical|body|helmet)\b/i;
 
 /** The line the game writes when it closes. Nothing after it belongs to this session. */
 export const QUIT_TAG = 'SystemQuit';
@@ -176,7 +193,7 @@ export function damageFor(event: GameLogEvent): 'ship' | 'suit' | null {
   // A suit word alone is not a record of injury — "body" appears in ordinary notices. The line
   // has to say the damage happened, which is why the VFX `[Damage_Hit]` errors answer null:
   // they name neither the suit nor the player.
-  if (SUIT_DAMAGE_WORDS.test(haystack) && /\bdamage|destroyed|injur/i.test(haystack)) return 'suit';
+  if (SUIT_DAMAGE_WORDS.test(haystack) && /\bdamage|destroyed|injur|trauma/i.test(haystack)) return 'suit';
   return null;
 }
 
@@ -185,6 +202,74 @@ export function damageRecordFor(event: GameLogEvent, line: string): DamageRecord
   const who = damageFor(event);
   if (who === null) return null;
   return { at: event.time ?? 0, who, line };
+}
+
+/* The game's HUD medical notices read like:
+     Added notification "Minor Injury Detected - Left arm - Tier 2 Treatment Required" ...
+   Older or shorter logs may just say "Head trauma - Tier 1"; the parser accepts both and maps
+   the named body region to the pilot hologram's six marker places. */
+const INJURY_PART_MATCHERS: [InjuryPart, RegExp][] = [
+  ['left_arm', /\bleft\s+(?:upper\s+|lower\s+|fore\s*)?(?:arm|shoulder|hand)\b|\barm\s*(?:on\s*)?left\b/],
+  ['right_arm', /\bright\s+(?:upper\s+|lower\s+|fore\s*)?(?:arm|shoulder|hand)\b|\barm\s*(?:on\s*)?right\b/],
+  ['left_leg', /\bleft\s+(?:upper\s+|lower\s+)?(?:leg|thigh|calf|shin|knee|foot|ankle)\b|\bleg\s*(?:on\s*)?left\b/],
+  ['right_leg', /\bright\s+(?:upper\s+|lower\s+)?(?:leg|thigh|calf|shin|knee|foot|ankle)\b|\bleg\s*(?:on\s*)?right\b/],
+  ['head', /\bhead(?:\s+trauma)?\b|\bcranium\b|\bskull\b/],
+  ['torso', /\btorso\b|\bchest\b|\babdomen\b|\bwaist\b/],
+];
+
+function injuryPartOf(text: string): InjuryPart | null {
+  for (const [part, pattern] of INJURY_PART_MATCHERS) {
+    if (pattern.test(text)) return part;
+  }
+  return null;
+}
+
+function severityForTier(tier: number): string {
+  if (tier === 1) return 'severe';
+  if (tier === 2) return 'moderate';
+  if (tier === 3) return 'minor';
+  return 'unknown';
+}
+
+function tierForSeverity(severity: string): number {
+  if (severity === 'severe' || severity === 'critical') return 1;
+  if (severity === 'moderate') return 2;
+  if (severity === 'minor') return 3;
+  return 0;
+}
+
+/** One parsed medical notice, or `null` when the line is not an injury notification. */
+export function injuryFor(event: GameLogEvent, line = event.text): InjuryRecord | null {
+  const text = event.text.replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const lower = text.toLowerCase();
+  const detected = /\binjury\s+detected\b/.test(lower);
+  const trauma = /\btrauma\b/.test(lower);
+  const wounded = /\binjur(?:y|ies|ed)\b|\btrauma\b|\bwound\b|\bmedical\b/.test(lower);
+  const tierMatch = /\btier\s*([0-9]+)\b/.exec(lower);
+  if (!detected && !(trauma && wounded)) {
+    // A bare "Tier 2" line still counts when the same notification names an injury word and a part.
+    if (!(tierMatch !== null && wounded)) return null;
+  }
+  const part = injuryPartOf(lower);
+  if (part === null) return null;
+  const severityMatch = /\b(minor|moderate|severe|critical)\b/.exec(lower);
+  const tier = tierMatch === null ? 0 : Number(tierMatch[1]);
+  const severity = severityMatch === null ? severityForTier(tier) : severityMatch[1];
+  return {
+    at: event.time ?? 0,
+    part,
+    severity,
+    tier: tier === 0 ? tierForSeverity(severity) : tier,
+    line,
+  };
+}
+
+/** Keep the newest injury for each body part, in the pilot's part order. */
+function recordInjury(list: InjuryRecord[], record: InjuryRecord): void {
+  const at = list.findIndex((existing) => existing.part === record.part);
+  if (at >= 0) list.splice(at, 1);
+  list.push(record);
+  list.sort((a, b) => INJURY_PARTS.indexOf(a.part) - INJURY_PARTS.indexOf(b.part));
 }
 
 /**
@@ -596,6 +681,7 @@ export function createGameLog(options: GameLogOptions): GameLogState {
     events: [],
     shipDamageLines: [],
     suitDamageLines: [],
+    injuries: [],
     damage: [],
     feed: [],
     sessionId: null,
@@ -639,6 +725,7 @@ export function createGameLog(options: GameLogOptions): GameLogState {
     info.events = [];
     info.shipDamageLines = [];
     info.suitDamageLines = [];
+    info.injuries = [];
     info.damage = [];
     info.feed = [];
     info.linesRead = 0;
@@ -734,7 +821,14 @@ export function createGameLog(options: GameLogOptions): GameLogState {
       } else if (record.type === 'damage' && (record.who === 'ship' || record.who === 'suit') && typeof record.line === 'string') {
         const mark = raw as unknown as DamageRecord;
         if (mark.who === 'ship') pushBounded(info.shipDamageLines, mark.line, 20);
-        else pushBounded(info.suitDamageLines, mark.line, 20);
+        else {
+          pushBounded(info.suitDamageLines, mark.line, 20);
+          const parsed = parseLogLine(mark.line);
+          if (parsed !== null) {
+            const injury = injuryFor(parsed, mark.line);
+            if (injury !== null) recordInjury(info.injuries, { ...injury, at: mark.at });
+          }
+        }
         pushBounded(info.damage, mark, 20);
       }
     }
@@ -826,6 +920,8 @@ export function createGameLog(options: GameLogOptions): GameLogState {
         if (who === 'suit') pushBounded(info.suitDamageLines, line, 20);
         pushBounded(info.damage, damageRecord, 20);
       }
+      const injury = injuryFor(event, line);
+      if (injury !== null) recordInjury(info.injuries, injury);
       if (TAG_KEEP.test(event.tag)) pushBounded(info.events, event, keep);
       /* the mission reader runs on every parsed line, not only the kept tags: the game's
          notice tags are noise-filtered by TAG_KEEP, but a contract or an objective push is

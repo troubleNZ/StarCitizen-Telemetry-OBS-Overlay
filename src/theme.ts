@@ -285,9 +285,13 @@ export function themeText(theme: Theme): string {
 }
 
 /**
- * Reads a pin back. A slot this table does not name is not guessed at — it is refused, the same way
- * `mergeTheme` refuses one — so a URL from a newer build cannot silently colour the wrong thing.
- * Returns `null` when the text is not a palette at all, which is what a hub's fallback looks like.
+ * Reads a pin back. The canonical form is what `themePin` writes — `name:r-g-b-a` joined by `;`,
+ * with no leading `#` — and a leading `#` before the channels is tolerated for a hand-written pin,
+ * because the comment above `parseColorText` once described the channel form that way. A slot this
+ * table does not name is not guessed at — it is refused, the same way `mergeTheme` refuses one —
+ * so a URL from a newer build cannot silently colour the wrong thing. Returns `null` when the text
+ * is not a palette at all; `src/index.ts` turns that into a refusal naming the pin format instead
+ * of passing `null` to `mergeTheme` (whose object-shape refusal is about API bodies, not URLs).
  */
 export function parseThemeText(text: string): Theme | null {
   if (text === '') return null;
@@ -300,22 +304,29 @@ export function parseThemeText(text: string): Theme | null {
     if (at === -1) return null;
     const name = part.slice(0, at).trim();
     if (!THEME_NAMES.includes(name)) return null;
-    const channels = part.slice(at + 1).trim();
-    if (!channels.startsWith('#')) return null;
-    /* The channels form is `#r-g-b-a`, which `parseColorText` does not read as a hex — the parts
-       are taken apart here, because a pin states the facts the card already prints rather than
-       re-encoding a colour through a third grammar. */
-    const bits = channels.slice(1).split('-');
+    const raw = part.slice(at + 1).trim();
+    /* The channels form is `r-g-b-a` (or `#r-g-b-a` from an older comment), which `parseColorText`
+       does not read as a hex — the parts are taken apart here, because a pin states the facts the
+       card already prints rather than re-encoding a colour through a third grammar. */
+    const channels = raw.startsWith('#') ? raw.slice(1) : raw;
+    const bits = channels.split('-');
     if (bits.length !== 4) return null;
     const numbers: number[] = [];
     for (const bit of bits) {
-      const value = Number(bit);
+      const word = bit.trim();
+      if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(word)) return null;
+      const value = Number(word);
       if (!Number.isFinite(value)) return null;
       numbers.push(value);
     }
     if (numbers[0] < 0 || numbers[0] > 255 || numbers[1] < 0 || numbers[1] > 255 || numbers[2] < 0 || numbers[2] > 255) return null;
     if (numbers[3] < 0 || numbers[3] > 1) return null;
-    theme[name] = { r: Math.round(numbers[0]), g: Math.round(numbers[1]), b: Math.round(numbers[2]), a: numbers[3] };
+    theme[name] = {
+      r: Math.round(numbers[0]),
+      g: Math.round(numbers[1]),
+      b: Math.round(numbers[2]),
+      a: Math.round(numbers[3] * 100) / 100,
+    };
     seen += 1;
   }
   return seen === 0 ? null : theme;

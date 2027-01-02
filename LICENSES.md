@@ -112,6 +112,37 @@ fetches anything: the wall draws JSON edge lists written by
 `scripts/models-import.ts`, never a live `.glb`. No CDN, no remote asset, and
 no runtime download anywhere in the browser source.
 
+## 4c. Hologram line pass — adapted from StarScreen (MIT)
+
+`src/holo.ts` adapts the ship-hologram line pipeline from StarScreen's
+[`bridge/src/hololines.rs`](https://github.com/jade-on-mesh/StarScreen/blob/main/bridge/src/hololines.rs)
+and the exposure pass in
+[`bridge/src/holo.rs`](https://github.com/jade-on-mesh/StarScreen/blob/main/bridge/src/holo.rs).
+Only the algorithm was ported to TypeScript; no StarScreen assets or model data ship here. The
+upstream project is MIT-licensed:
+
+    MIT License
+
+    Copyright (c) 2026 JadeStarwatcher and StarScreen contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
 ## 5. What is deliberately absent
 
 No Star Citizen artwork, icons, HUD textures, UI elements, ship geometry, model

@@ -7,13 +7,14 @@ import type { Catalogue } from './catalogue.ts';
 import type { Anchor, Layout } from './layout.ts';
 import { panelLabel, type PanelDef } from './panels.ts';
 import { DEFAULT_THEME, colorText, themeIsDefault, themePin, THEME_SLOTS, type Theme, type ThemeColor } from './theme.ts';
-import { defaultLook, lookBounds, lookErrors, lookIsDefault, lookPin, type Look, type LookBounds } from './look.ts';
+import { defaultLook, lookBounds, lookIsDefault, lookPin, type Look, type LookBounds } from './look.ts';
 import { LAUNCH_MODES, modeWords, type LaunchMode } from './browser.ts';
 import type { GameEvent, RawValue, Snapshot } from './snapshot.ts';
 import type { StatusPayload } from './status.ts';
 import { safeTokenEqual } from './ws-hub.ts';
 import type { Logger } from './logger.ts';
 import type { LogHistoryPayload } from './log-archive.ts';
+import type { SavedWall, SavedWallAppearance } from './saved-layout.ts';
 import { COVERAGE_MAX, COVERAGE_MIN, coverage as measureCoverage, DEFAULT_CELL, gridForLayoutJson, HOTAS_SCALE_MAX, HOTAS_SCALE_MIN, HOTAS_SCALE_STEP, hotasSlotSide, layoutGrid, layoutJson, layoutForPreset, layoutProblem, parseLayout, resizeHotasSlots } from './layout.ts';
 
 /** The tag the vendored schemas were taken at, so `/healthz` can name the catalogue it speaks. */
@@ -49,11 +50,12 @@ export interface AppDeps {
   getLogHistory?: (session?: string) => LogHistoryPayload;
   /** Named walls under `data/layouts/`: the console saves the look it has and pulls one back.
        The name is the player's typing and it becomes a path, so the code that opens the file is
-       the code that checks the name — these three are the only place a name is ever used. */
-  saveLayoutNamed: (name: string, layout: Layout) => string;
+       the code that checks the name — these three are the only place a name is ever used. A saved
+       profile may carry optional wall colours and Look numbers alongside its layout. */
+  saveLayoutNamed: (name: string, layout: Layout, appearance?: SavedWallAppearance) => string;
   listLayoutNamed: () => string[];
-  loadLayoutNamed: (name: string) => Layout;
-  /** The MariaDB writer, or `null` when `DB_ENABLED=false` or its open failed. */
+  loadLayoutNamed: (name: string) => SavedWall;
+  /** The database writer (SQLite default or MariaDB), or `null` when `DB_ENABLED=false` or its open failed. */
   db: DbWriter | null;
   /**
    * The coverage cap in percent, as it runs now rather than as `.env` said at boot (ask 4: the
@@ -75,6 +77,8 @@ export interface AppDeps {
   /** Move the on-foot display switch: whether ship-only panels are hidden on foot. Answers `null`
    * when it moved, or the player's reason; optional like the mock seam. */
   setHideShipOnFoot?: (on: boolean) => string | null;
+  /** Move the always-show-hologram checkbox: whether the 2x2 ship/pilot hologram stays on foot. */
+  setAlwaysShowHolo?: (on: boolean) => string | null;
   /**
    * Which pages this app asks its browser for at the NEXT launch. `.env` seeds the choice
    * (`OPEN_PAGES`), and the Settings card moves it for the sessions that follow — a browser has
@@ -233,6 +237,7 @@ export function createApp(deps: AppDeps): Express {
     setLogRoot: deps.setLogRoot,
     setMockEnabled: deps.setMockEnabled,
     setHideShipOnFoot: deps.setHideShipOnFoot,
+    setAlwaysShowHolo: deps.setAlwaysShowHolo,
     // The launch choice is the app's running state too, so the route moves that same value and
     // the Settings card reads it back from the status it already reads.
     setLaunchPages: deps.setLaunchPages,
@@ -373,7 +378,7 @@ export function createControlRouter(deps: ControlDeps): Router {
       links: {
         // The links carry the look the app paints now, so a copied browser source replays it.
         overlay: `${base}/overlay?token=${overlayToken}${lookSuffix()}`,
-        hotas: `${base}/hotas`,
+        hotas: `${base}/hotas${deps.getStatus().mock?.enabled === true ? '?demo=1' : ''}`,
         // The console link carries the control token, the same way the overlay links carry theirs:
         // a player pasting it back into a browser has to land on the page, not on a refusal.
         console: `${base}/control?token=${encodeURIComponent(deps.config.controlToken)}`,
@@ -583,33 +588,56 @@ export function createControlRouter(deps: ControlDeps): Router {
     });
   });
 
-  // The on-foot display switch: when on, ship-only panels are left off the wall while the player
-  // is on foot. A body without a boolean is refused rather than guessed; the status payload's
-  // `onFoot.hideShip` is what the Settings card reads back, so the card and the wall agree.
+  // The on-foot display switches: `hideShip` leaves ship-only panels off the wall on foot, and
+  // the independent `alwaysShowHolo` keeps the 2x2 ship/pilot hologram on screen. Either key may
+  // be sent alone; every key sent must be a boolean, and the status payload reports both so the
+  // Settings card and the wall agree.
   router.put('/on-foot', (req: Request, res: Response) => {
     const body = req.body;
-    const hideShip = typeof body === 'object' && body !== null && !Array.isArray(body)
-      ? (body as Record<string, unknown>).hideShip
-      : undefined;
-    if (typeof hideShip !== 'boolean') {
-      res.status(400).json({ ok: false, error: 'say what the on-foot switch should do: {"hideShip": true} hides ship-only panels on foot, {"hideShip": false} keeps them' });
+    const record = typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? body as Record<string, unknown>
+      : null;
+    const hideShip = record?.hideShip;
+    const alwaysShowHolo = record?.alwaysShowHolo;
+    if (hideShip === undefined && alwaysShowHolo === undefined) {
+      res.status(400).json({ ok: false, error: 'say what the on-foot switch should do: {"hideShip": true} hides ship-only panels on foot, {"alwaysShowHolo": true} keeps the 2x2 ship/pilot hologram on screen' });
       return;
     }
-    if (deps.setHideShipOnFoot === undefined) {
+    if ((hideShip !== undefined && typeof hideShip !== 'boolean') || (alwaysShowHolo !== undefined && typeof alwaysShowHolo !== 'boolean')) {
+      res.status(400).json({ ok: false, error: 'the on-foot switches take booleans: {"hideShip": true|false, "alwaysShowHolo": true|false}' });
+      return;
+    }
+    if (hideShip !== undefined && deps.setHideShipOnFoot === undefined) {
       res.status(400).json({ ok: false, error: 'this app has no on-foot switch — the wall keeps every panel' });
       return;
     }
-    const refusal = deps.setHideShipOnFoot(hideShip);
-    if (refusal !== null) {
-      res.status(400).json({ ok: false, error: refusal });
+    if (alwaysShowHolo !== undefined && deps.setAlwaysShowHolo === undefined) {
+      res.status(400).json({ ok: false, error: 'this app has no always-show-hologram switch — the hologram follows the ship-panel switch' });
       return;
     }
+    if (hideShip !== undefined) {
+      const refusal = deps.setHideShipOnFoot?.(hideShip) ?? null;
+      if (refusal !== null) {
+        res.status(400).json({ ok: false, error: refusal });
+        return;
+      }
+    }
+    if (alwaysShowHolo !== undefined) {
+      const refusal = deps.setAlwaysShowHolo?.(alwaysShowHolo) ?? null;
+      if (refusal !== null) {
+        res.status(400).json({ ok: false, error: refusal });
+        return;
+      }
+    }
+    const onFoot = deps.getStatus().onFoot;
+    const notes: string[] = [];
+    if (hideShip !== undefined) notes.push(hideShip ? 'ship-only panels are hidden while the player is on foot' : 'ship-only panels stay on the wall while the player is on foot');
+    if (alwaysShowHolo !== undefined) notes.push(alwaysShowHolo ? 'the 2x2 ship/pilot hologram stays on screen while the player is on foot' : 'the 2x2 hologram follows the ship-panel switch on foot');
     res.json({
       ok: true,
-      hideShip,
-      note: hideShip
-        ? 'ship-only panels are hidden while the player is on foot'
-        : 'ship-only panels stay on the wall while the player is on foot',
+      hideShip: onFoot.hideShip,
+      alwaysShowHolo: onFoot.alwaysShowHolo,
+      note: notes.join('; '),
     });
   });
 
@@ -719,6 +747,8 @@ export function createControlRouter(deps: ControlDeps): Router {
     });
   });
 
+  const wantsAppearance = (req: Request): boolean => req.query.appearance === '1' || req.query.appearance === 'true';
+
   router.put('/layout/save', (req: Request, res: Response) => {
     const name = typeof req.query.name === 'string' ? req.query.name : '';
     const body = req.body;
@@ -733,13 +763,21 @@ export function createControlRouter(deps: ControlDeps): Router {
         res.status(400).json({ ok: false, error: problem });
         return;
       }
-      const saved = deps.saveLayoutNamed(name, layout);
+      const wantStyle = wantsAppearance(req);
+      const appearance: SavedWallAppearance = {};
+      if (wantStyle) {
+        if (deps.getTheme !== undefined) appearance.theme = deps.getTheme();
+        if (deps.getLook !== undefined) appearance.look = deps.getLook();
+      }
+      const withStyle = wantStyle && (appearance.theme !== undefined || appearance.look !== undefined);
+      const saved = deps.saveLayoutNamed(name, layout, withStyle ? appearance : undefined);
       res.json({
         ok: true,
         name: saved,
         names: deps.listLayoutNamed(),
         overlayUrl: overlayUrlFor(saved),
         file: `data/layouts/${saved}.json`,
+        style: withStyle,
       });
     } catch (error) {
       res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
@@ -747,18 +785,61 @@ export function createControlRouter(deps: ControlDeps): Router {
   });
 
   // A saved wall is re-validated on load rather than trusted: a file written before a catalogue
-  // patch can name a panel that no longer exists, and the wall would half-draw it.
+  // patch can name a panel that no longer exists, and the wall would half-draw it. Its optional
+  // colours and Look numbers are applied only when the player ticked the load-style box and the
+  // file carries them; a layout-only file still loads cleanly with the box ticked.
   router.post('/layout/load', (req: Request, res: Response) => {
     const name = typeof req.query.name === 'string' ? req.query.name : '';
     try {
-      const layout = deps.loadLayoutNamed(name);
+      const saved = deps.loadLayoutNamed(name);
+      const layout = saved.layout;
       const problem = layoutProblems(layout);
       if (problem !== null) {
         res.status(400).json({ ok: false, error: `the saved wall ${name} no longer fits: ${problem}` });
         return;
       }
+      const wantStyle = wantsAppearance(req);
+      const hasStyle = saved.theme !== undefined || saved.look !== undefined;
+      if (wantStyle) {
+        if (saved.theme !== undefined && deps.setTheme === undefined) {
+          res.status(400).json({ ok: false, error: 'this app has no colours to change — the saved wall\'s colours cannot be loaded' });
+          return;
+        }
+        if (saved.look !== undefined && deps.setLook === undefined) {
+          res.status(400).json({ ok: false, error: 'this app has no look to change — the saved wall\'s style cannot be loaded' });
+          return;
+        }
+      }
+      let applied = false;
+      if (wantStyle && saved.theme !== undefined) {
+        const refusal = deps.setTheme === undefined ? 'the app has no colours to change' : deps.setTheme(saved.theme);
+        if (refusal !== null) {
+          res.status(400).json({ ok: false, error: refusal });
+          return;
+        }
+        applied = true;
+      }
+      if (wantStyle && saved.look !== undefined) {
+        const document = {
+          'corner-radius': saved.look.cornerRadius,
+          'edge-size': saved.look.edgeSize,
+          'accent-strength': saved.look.accentStrength,
+        };
+        const refusal = deps.setLook === undefined ? 'the app has no look to change' : deps.setLook(document);
+        if (refusal !== null) {
+          res.status(400).json({ ok: false, error: refusal });
+          return;
+        }
+        applied = true;
+      }
       deps.setLayout(layout);
-      res.json({ ok: true, layout: deps.getLayoutJson(), grid: layoutGrid(layout), coverage: measure(layout) });
+      res.json({
+        ok: true,
+        layout: deps.getLayoutJson(),
+        grid: layoutGrid(layout),
+        coverage: measure(layout),
+        appearance: { requested: wantStyle, hasStyle: hasStyle, applied: applied },
+      });
     } catch (error) {
       res.status(400).json({ ok: false, error: error instanceof Error ? error.message : String(error) });
     }
@@ -928,9 +1009,9 @@ export interface ControlDeps {
   getStatus: () => StatusPayload;
   getEvents: () => unknown[];
   getLogHistory?: (session?: string) => LogHistoryPayload;
-  saveLayoutNamed: (name: string, layout: Layout) => string;
+  saveLayoutNamed: (name: string, layout: Layout, appearance?: SavedWallAppearance) => string;
   listLayoutNamed: () => string[];
-  loadLayoutNamed: (name: string) => Layout;
+  loadLayoutNamed: (name: string) => SavedWall;
   /**
    * The coverage cap is mutable at run time (the console drags it), so the state lives with the
    * app that owns the layout and not with the boot config. Both are optional: a caller without
@@ -953,6 +1034,8 @@ export interface ControlDeps {
   setMockEnabled?: (on: boolean) => string | null;
   /** Move the on-foot display switch; answers `null` when it moved, or the player's reason. */
   setHideShipOnFoot?: (on: boolean) => string | null;
+  /** Move the always-show-hologram checkbox; answers `null` when it moved, or the reason. */
+  setAlwaysShowHolo?: (on: boolean) => string | null;
   /**
    * Move the launch choice — which pages this app asks its browser for at the NEXT launch — for
    * `PUT /api/open-pages`. Answers `null` when the choice moved, or the player's reason. Optional

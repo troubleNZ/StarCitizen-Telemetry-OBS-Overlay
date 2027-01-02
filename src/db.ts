@@ -334,6 +334,7 @@ export class DbWriter {
   private readonly model: SchemaModel;
   private store: DbStore | undefined = undefined;
   private drift: DbDrift = { ok: false, missing: [], wrongType: [], extra: [], note: 'not opened' };
+  private closed = false;
   private protoTagMatches = false;
   private schemaTagMatches = false;
   private schemaVersion: number | null = null;
@@ -384,13 +385,16 @@ export class DbWriter {
 
   get detail(): DbDetail {
     const ok = this.canWrite;
+    const note = this.closed
+      ? this.drift.note === '' ? 'database writer is closed' : `${this.drift.note}; database writer is closed`
+      : this.drift.note;
     return {
       enabled: true,
       ok,
       missing: [...this.drift.missing, ...this.drift.wrongType],
       migrate: ok ? null : this.migrateHint(),
       rowsWritten: this.rowsWritten,
-      note: this.drift.note,
+      note,
       driver: this.options.driver,
       schemaVersion: this.schemaVersion,
       logRowsWritten: this.logRowsWritten,
@@ -966,6 +970,7 @@ export class DbWriter {
     await this.projection;
     this.store = undefined;
     await store.close();
+    this.closed = true;
   }
 
   /** Run a read query through the store; used by probe/prune scripts. */

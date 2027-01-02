@@ -257,49 +257,74 @@ body {
 .panel .ship-name {
   position: absolute;
   left: 5%;
-  top: 12%;
+  right: 5%;
+  top: 15%;
+  z-index: 2;
   font-family: var(--ui);
   font-weight: 700;
-  font-size: 16px;
+  font-size: var(--ship-name-size, 10px);
+  line-height: 1.1;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--nav);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.panel .ship-frame { position: absolute; inset: 0; overflow: hidden; }
+.panel .ship-frame { position: absolute; inset: 0; z-index: 1; overflow: hidden; }
 
-.panel .ship-frame svg { display: block; overflow: visible; }
+.panel .ship-frame svg { display: block; width: 100%; height: 100%; overflow: visible; }
 
 .panel .ship-frame path { fill: none; stroke: var(--nav); stroke-width: 1.2; stroke-linecap: round; }
 
-.panel .ship-frame path[data-part="arc"] { stroke: var(--danger); stroke-width: 2; }
-
 /* Edges the game reported as damage — a power group off, a body outside the suit's safe bands.
    The server draws that pass last, and this is heavier than the hull rather than a different hue:
-   the same red the lamps and shield arcs use is the only red the wall already means "bad". */
+   the same red the lamps use is the only red the wall already means "bad". */
 .panel .ship-frame path[data-part="damage"] { stroke: var(--danger); stroke-width: 2.4; opacity: 1; }
 
 .panel .ship-frame circle { fill: var(--danger); }
 
+/* Injury markers on the pilot hologram. A minor/moderate hurt is the warning orange and a
+   severe/critical one the same danger red as the ship's damage pass; the ring pulses on the
+   wall's own tick so a hurt region reads at a glance without hiding the mesh underneath. */
+.panel .ship-frame circle.injury-marker {
+  fill: rgba(var(--warn-rgb), 0.14);
+  stroke: var(--warn);
+  stroke-width: 1.8;
+  opacity: 0.95;
+  animation: pulse calc(var(--tick) * 4) steps(4, end) infinite;
+}
+.panel .ship-frame circle.injury-marker[data-tone="danger"] {
+  fill: rgba(var(--danger-rgb), 0.2);
+  stroke: var(--danger);
+}
+.panel .ship-frame circle.injury-dot { fill: var(--warn); stroke: none; }
+.panel .ship-frame circle.injury-dot[data-tone="danger"] { fill: var(--danger); }
+
 .panel .ship-foot {
   position: absolute;
   left: 5%;
-  bottom: 5%;
+  right: 14%;
+  bottom: 4%;
+  z-index: 2;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--ship-foot-size, 8px);
+  line-height: 1.1;
   color: var(--ink-dim);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-
-.panel .ship-foot em { color: var(--quantum); }
 
 .panel .ship-unknown {
   position: absolute;
   right: 5%;
-  bottom: 5%;
+  bottom: 4%;
+  z-index: 2;
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--ship-foot-size, 8px);
+  line-height: 1.1;
   color: var(--warn);
   white-space: nowrap;
 }
@@ -334,31 +359,32 @@ body {
 
 .panel .stick-frame .stick-axis { fill: var(--ink); }
 
-/* A control-panel button: the player's own word, and the word lights. One cell, so the frame is
-   the panel's own content box and the size comes from the cell, not from here — the wall asked
-   for a 1x1 panel and got this one. */
-.panel[data-kind=gamepad][data-span=1x1] .button-frame {
+/* A control-panel button: the player's own word with its button number, and the word lights.
+   The 3x2 panel is one pinned button per square; the chip fills the content box behind the label
+   so the label reads as the button itself rather than sitting above an empty frame. */
+.panel[data-widget=buttons] .button-frame {
   position: absolute;
   z-index: 0;
-  left: 8%;
-  right: 8%;
-  top: 22%;
-  bottom: 8%;
+  left: 4%;
+  right: 4%;
+  top: 4%;
+  bottom: 4%;
   background: var(--fill);
   border: 1px solid var(--line);
   border-radius: 6px;
 }
 
-.panel[data-kind=gamepad][data-span=1x1] .panel-label {
-  /* The word is ON the chip, so it has to paint above the frame it sits on: the frame is
-     absolutely positioned and the label is in the panel's own column flow, and DOM order would put
-     the frame on top of the word. Naming both their layers is the only honest reading of "the
-     word lights"; neither page draws a second copy of the other's. */
+.panel[data-widget=buttons] .panel-label {
+  /* The word is ON the chip, so it has to paint above the frame it sits on. */
   position: relative;
   z-index: 1;
+  align-items: center;
+  height: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.panel[data-kind=gamepad][data-span=1x1] .button-frame[data-pressed] {
+.panel[data-widget=buttons] .button-frame[data-pressed] {
   background: color-mix(in oklab, var(--accent-color) 30%, transparent);
   border: 1px solid var(--accent-color);
   color: var(--ink);
@@ -368,9 +394,24 @@ body {
 /* The word itself reads bright on a pressed button and faint on a dark one — the look the rest of
    the wall uses for "this is on". The attribute is on the panel box as well as the chip, because
    the word is the panel's own child and a sibling selector would only work in one DOM order. */
-.panel[data-kind=gamepad][data-span=1x1] .panel-name {
+.panel[data-widget=buttons] .panel-name {
   color: var(--ink-dim);
 }
+
+/* A split stick axis: a reactive bar inside a 2x1 (horizontal) or 1x2 (vertical) panel. */
+.panel .axis-frame { position: absolute; inset: 0; z-index: 0; overflow: hidden; }
+
+.panel .axis-frame svg { display: block; width: 100%; height: 100%; }
+
+.panel .axis-frame .axis-track { fill: var(--fill); stroke: var(--line); stroke-width: 1; }
+
+.panel .axis-frame .axis-zero { stroke: var(--ink-faint); stroke-width: 1; }
+
+.panel .axis-frame .axis-fill { fill: var(--nav); }
+
+.panel .axis-frame .axis-value { font-family: var(--mono); fill: var(--ink); letter-spacing: 0.02em; }
+
+.panel[data-widget=axis] .panel-label { position: relative; z-index: 1; pointer-events: none; }
 
 .panel[data-pressed] .panel-name {
   color: var(--ink);

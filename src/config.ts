@@ -31,8 +31,12 @@ export interface AppConfig {
   coverageCap: number;
   maxSlots: number;
   shipPanel: boolean;
+  /** Legacy 720-segment silhouette kept beside the rich hologram lines. */
   modelBudget: number;
-  modelCreaseDeg: number;
+  /** Full-model hologram line budget (three levels of detail; 13000 is HD). */
+  modelLinesBudget: number;
+  /** Fold angle in degrees for a hologram line (StarScreen's 28). */
+  modelLinesFoldDeg: number;
   dbEnabled: boolean;
   /** SQLite is the fresh default; an existing MariaDB `.env` keeps MariaDB. */
   dbDriver: DbDialect;
@@ -46,6 +50,10 @@ export interface AppConfig {
   dbSampleMs: number;
   dbPruneDays: number;
   mockTelemetry: boolean;
+  /** Real-time milliseconds each mock capture frame stays on screen (the overlay itself still
+      pushes at 30 fps and interpolates sub-frames). Kept separate from the tick rate so slowing the
+      replay never changes the wall's frame rate. */
+  mockFrameMs: number;
   twitchClientId: string;
   twitchClientSecret: string;
   dataDir: string;
@@ -250,7 +258,8 @@ export function readConfig(): AppConfig {
     maxSlots: readInt('MAX_SLOTS', 0, 0, 1000),
     shipPanel: readBool('SHIP_PANEL', true),
     modelBudget: readInt('MODEL_BUDGET', 720, 60, 4000),
-    modelCreaseDeg: readInt('MODEL_CREASE_DEG', 38, 5, 90),
+    modelLinesBudget: readInt('MODEL_LINES_BUDGET', 7000, 500, 13000),
+    modelLinesFoldDeg: readInt('MODEL_LINES_FOLD_DEG', 28, 5, 90),
     dbEnabled,
     dbDriver,
     dbSqlitePath: path.join(dataDir, 'telemetry.db'),
@@ -262,6 +271,7 @@ export function readConfig(): AppConfig {
     dbSampleMs: readInt('DB_SAMPLE_MS', 1000, 250, 60_000),
     dbPruneDays: readInt('DB_PRUNE_DAYS', 90, 1, 3650),
     mockTelemetry: readBool('MOCK_TELEMETRY', false),
+    mockFrameMs: readInt('MOCK_FRAME_MS', 500, 100, 10_000),
     twitchClientId: readString('TWITCH_CLIENT_ID'),
     twitchClientSecret: readSecret('TWITCH_CLIENT_SECRET', 1, true),
     dataDir,

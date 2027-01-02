@@ -120,15 +120,15 @@ body {
 
 /* ---- the tab group ----------------------------------------------------------- */
 
-/* Seventeen cards on one page is a reading list no one scrolls to find one panel in, so the
-   cards live in three groups and one is on the page at a time — see `TAB_CARDS` in the script
+/* A couple of dozen cards on one page is a reading list no one scrolls to find one panel in, so
+   the cards live in five groups and one is on the page at a time — see `TAB_CARDS` in the script
    for which card belongs to which. A closed group is `hidden`: still in the DOM, so its cards
    keep their scroll offsets, their dismissals and the fields the player typed, and coming back
    finds them exactly as they were left. `.console-grid` would beat the hidden attribute's own
    rule, so the switch is stated here. */
 .console-grid[hidden] { display: none; }
 
-/* The bar is full width: three tabs share the row, and the manual refresh button sits beside
+/* The bar is full width: the tabs share the row, and the manual refresh button sits beside
    them. The page reads the server once at launch and on that press — nothing here runs on a
    timer. */
 .console-bar {
@@ -416,7 +416,69 @@ body {
 .console-card-stick .device-note { font-family: var(--mono); font-size: 11px; color: var(--warn); white-space: nowrap; }
 
 .console-card-stick .control-rows { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.console-card input[type="radio"], .console-card input[type="checkbox"] { width: auto; flex: none; accent-color: var(--nav); }
+
+/* The On foot card's two independent checkboxes sit side by side, and wrap as a pair when the
+   card is narrow rather than stretching into full-width rows. */
+.console-card .console-check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin: 0; }
+.console-card .console-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--ui);
+  font-size: 12px;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+.console-card .console-check input[type="checkbox"] { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+
+.console-card-stick .stick-style-rows { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.console-card-stick .stick-style-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+  padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel);
+}
+.console-card-stick .stick-style-name { font-family: var(--ui); font-weight: 600; font-size: 12px; color: var(--ink-dim); }
+.console-card-stick .stick-mode { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.console-card-stick .stick-choice { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 11px; color: var(--ink-dim); cursor: pointer; }
+.console-card-stick .stick-split-details { display: flex; flex-wrap: wrap; gap: 6px 14px; width: 100%; }
+.console-card-stick .stick-split-details[hidden] { display: none; }
+.console-card-stick .split-axis-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px;
+  padding: 5px 7px; border: 1px solid var(--edge); border-radius: 4px;
+}
+.console-card-stick .split-axis-name { font-family: var(--mono); font-size: 11px; color: var(--ink); }
+.console-card .button-rows { display: flex; flex-direction: column; gap: 4px; margin: 0; }
+.console-card .button-row { display: flex; align-items: center; gap: 8px; }
+.console-card .button-key { width: 56px; flex: none; font-family: var(--mono); font-size: 11px; color: var(--ink-dim); white-space: nowrap; }
+.console-card .button-row input[type="text"] { font-family: var(--mono); font-size: 12px; color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 3px; padding: 2px 5px; width: 230px; }
+.console-card .button-pin { display: inline-flex; align-items: center; gap: 4px; font-family: var(--mono); font-size: 11px; color: var(--ink-dim); cursor: pointer; }
 .console-card-stick .control-row { display: flex; gap: 8px; align-items: center; }
+.console-card-stick .pad-layout-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
+.console-card-stick .pad-layout-label { font-family: var(--ui); font-weight: 600; font-size: 12px; color: var(--ink-dim); }
+.console-card-stick .pad-layout-row select {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 2px 5px;
+}
+.console-card .stick-label-rows { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.console-card .stick-label-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
+.console-card .stick-label-name { font-family: var(--ui); font-weight: 600; font-size: 12px; color: var(--ink-dim); min-width: 88px; }
+.console-card .stick-label-row input[data-field="stick-name"] {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 2px 5px;
+  width: 280px;
+  max-width: 100%;
+}
+.console-card .stick-label-row input[data-field="stick-name"]::placeholder { color: var(--ink-faint); }
 .console-card-stick .control-role { font-family: var(--ui); font-size: 12px; color: var(--ink-dim); white-space: nowrap; }
 .console-card-stick input {
   font-family: var(--mono);
@@ -451,6 +513,43 @@ body {
 .console-card h3[data-accent="dim"] { color: var(--dim); }
 
 .console-card p { color: var(--ink-dim); margin: 0 0 8px; }
+
+/* Action buttons inside a card are compact controls, not full-width flex items. `.card-body` is
+   `display: contents`, so a button appended to a card is a direct flex child of the card's column
+   and would otherwise stretch across the whole card. `align-self: flex-start` keeps its natural
+   width, and the 11 px default keeps the rows dense; a button nested in a `dd` (the launch choice
+   rows) is sized the same way. */
+.console-card button[data-action],
+.console-card a.console-link {
+  align-self: flex-start;
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 100%;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink-dim);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 2px 8px;
+  cursor: pointer;
+  text-decoration: none;
+  user-select: none;
+  -moz-user-select: none;
+  -webkit-user-select: none;
+}
+
+.console-card button[data-action]:hover,
+.console-card a.console-link:hover { color: var(--ink); border-color: var(--nav); }
+
+.console-card .hotas-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 8px;
+}
 
 .console-card dl { margin: 0; display: grid; grid-template-columns: 1fr 1.4fr; gap: 2px 12px; }
 
@@ -1047,19 +1146,6 @@ body {
   margin: 10px 0 0;
 }
 
-.console-editor button {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-dim);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 3px 8px;
-  cursor: pointer;
-}
-
-.console-editor button:hover { color: var(--ink); border-color: var(--nav); }
 .console-editor button[data-action="undo"], .console-editor button[data-action="redo"] { color: var(--nav); }
 /* The preset button currently drawn on the wall reads as chosen, because the same list is the
    selector now: the redundant vertical preset list is gone. */
@@ -1111,6 +1197,160 @@ body {
 .console-card textarea::placeholder { color: var(--ink-faint); }
 .console-save button[data-action="save"], .console-save button[data-action="load"],
 .console-save button[data-action="set limit"], .console-save button[data-action="auto limit"] { color: var(--nav); }
+
+/* The save/load dialog: a small modal over the console for the wall name and the optional
+   colours-and-style checkmark. It sits outside the cards in the DOM, so its buttons carry the same
+   compact faces explicitly rather than inheriting the card's button rule. */
+.console-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(4, 7, 10, 0.78);
+}
+
+.console-dialog-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(560px, 100%);
+  padding: 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  font-family: var(--mono);
+}
+
+.console-dialog-box h3 {
+  margin: 0;
+  font-family: var(--ui);
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--nav);
+}
+
+.console-dialog-box p { margin: 0; font-size: 12px; color: var(--ink-dim); }
+
+.console-dialog-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.console-dialog-row input[type="text"] {
+  flex: 0 1 220px;
+  min-width: 160px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 4px 7px;
+}
+
+.console-dialog-row input[type="text"]::placeholder { color: var(--ink-faint); }
+
+.console-dialog-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--ui);
+  font-size: 12px;
+  color: var(--ink-dim);
+  cursor: pointer;
+}
+
+.console-dialog-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--nav);
+  cursor: pointer;
+}
+
+.console-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.console-dialog-actions button {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  width: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink-dim);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 9px;
+  cursor: pointer;
+}
+
+.console-dialog-actions button:hover { color: var(--ink); border-color: var(--nav); }
+.console-dialog-actions button[data-action^="save"], .console-dialog-actions button[data-action^="load"] { color: var(--nav); }
+
+.console-dialog-saved {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.console-dialog-saved-heading {
+  font-family: var(--ui);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.console-dialog-saved-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 150px;
+  overflow: auto;
+}
+
+.console-dialog-saved-list button {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
+  width: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.console-dialog-saved-list button:hover { border-color: var(--nav); }
+
+.console-dialog-saved-list button[aria-pressed="true"] {
+  color: var(--nav);
+  border-color: var(--nav);
+}
 
 .console-card.layout dl { margin: 0 0 10px; display: grid; grid-template-columns: auto auto; gap: 2px 12px; }
 
@@ -1165,14 +1405,22 @@ body {
 
 /* A token is a fact to paste, not one to read off a stream: an address this page prints
    carries the page's own token, so the address itself is drawn blurred — a frame of this
-   page cannot hand the whole URL to a viewer — while the words that name it stay sharp,
-   because a player still has to know which address they are holding. Each address comes
-   with a field whose press puts the real characters on the clipboard, so nothing here is
-   lost, only hidden. The field is blurred too: its value is there to be selected and
-   copied, never to be read off the page. The blur therefore sits on the address and the
-   field, never on the row — a filter cannot be undone by a child, which is why `b` in a
-   blurred box would stay blurred. Colours and tones belong to the card that prints them;
-   only the blur, the shape and the field are named here. */
+   page cannot hand the whole URL to a viewer — while the words that name it and the
+   [Copy to Clipboard] field beside it stay sharp, because a player still has to know which
+   address they are holding and where to press to get it. Each address comes with a field
+   whose press puts the real characters on the clipboard, so nothing here is lost, only
+   hidden. The blur sits on the address (`.censor`) and never on the row or the field —
+   a filter cannot be undone by a child, which is why the sharp field is a sibling of the
+   blurred address and why `b` in a blurred box would stay blurred. Colours and tones
+   belong to the card that prints them; only the blur, the shape and the field are named
+   here. */
+
+/* The wall-address block inside the Look and Wall colours cards: the explanation and the same
+   blurred, copyable token row every address uses, kept below the card's own controls. */
+.console-wall-pin {
+  margin-top: 10px;
+  min-width: 0;
+}
 
 /* The row: the words, then the address, then the field it presses. */
 .console-card .token-row {
@@ -1185,7 +1433,7 @@ body {
 
 .console-card .token-row b { flex: none; }
 
-/* Both blurred parts: the address as it is shown, and the field that copies it. */
+/* The address itself is the blurred part: the shape and length show, the characters do not. */
 .console-card .censor {
   filter: blur(2.2px);
   text-shadow: 0.4px 0 rgba(0, 0, 0, 0.35);
@@ -1202,14 +1450,16 @@ body {
   white-space: pre;
 }
 
-/* The field is a control, so it has a shape of its own and shrinks on a narrow card
-   rather than pushing the page out. Its value is the whole address, blurred. */
-.console-card .censor[data-copy] {
-  flex: 0 1 150px;
+/* The copy field beside the address is deliberately sharp: it shows the action words, not the
+   secret, so there is nothing in it to blur and a player can see what to press. */
+.console-card .copy-field {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 0 0 auto;
   min-width: 0;
   font-family: var(--mono);
   font-size: 11px;
-  color: var(--ink-faint);
+  color: var(--ink);
   border: 1px solid rgba(var(--edge-rgb), 0.8);
   border-radius: 5px;
   background: rgba(var(--fill-rgb), 0.7);
@@ -1222,24 +1472,17 @@ body {
 
 /* A press or a tab stops at the field, and the outline is what says so. */
 .console-card .censor:focus,
-.console-card .censor:focus-visible {
+.console-card .censor:focus-visible,
+.console-card .copy-field:focus,
+.console-card .copy-field:focus-visible {
   outline: 1px solid var(--nav);
   outline-offset: 2px;
 }
 
-/* Pressing anywhere in the blurred words or the field brings them back into focus —
-   the same look the swatch boxes give a hover, and it says which address is being held. */
-.console-card .censor:hover {
-  filter: blur(0.9px);
-}
-
-/* No token in `.env`: there is nothing to hand over, and the field says so in its own
-   shape rather than pretending an empty press copied something. */
-.console-card .censor:disabled {
-  border-style: dashed;
-  background: rgba(var(--fill-rgb), 0.4);
-  cursor: default;
-}
+/* Pressing a blurred address brings it closer to focus; the sharp copy field lights up on hover
+   with the card's navigation accent instead. */
+.console-card .censor:hover { filter: blur(0.9px); }
+.console-card .copy-field:hover { color: var(--nav); border-color: var(--nav); }
 
 /* ---- links ------------------------------------------------------------------ */
 
@@ -1255,23 +1498,6 @@ body {
   overflow-wrap: anywhere;
   overflow: auto;
 }
-
-.console-card.links button {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-dim);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 3px 8px;
-  cursor: pointer;
-  user-select: none;
-  -moz-user-select: none;
-  -webkit-user-select: none;
-}
-
-.console-card.links button:hover { color: var(--ink); border-color: var(--nav); }
 
 .console-card.links pre[data-tone="ok"] { color: var(--life); border-color: var(--life); }
 .console-card.links pre[data-tone="warn"] { color: var(--warn); border-color: var(--warn); }
@@ -1396,25 +1622,6 @@ body {
 .theme-armed-note[data-tone="armed"] { color: var(--nav); }
 .theme-armed-note[data-tone="warn"] { color: var(--warn); }
 
-/* The reset control sits with the grid it belongs to, with the same faces as the other
-   card buttons. */
-.theme-card button {
-  font-family: var(--mono);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-dim);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 3px;
-  padding: 3px 8px;
-  cursor: pointer;
-  user-select: none;
-  -moz-user-select: none;
-  -webkit-user-select: none;
-}
-
-.theme-card button:hover { color: var(--ink); border-color: var(--nav); }
-
 /* The page addresses are clickable, so they read as links rather than as words: the anchor's own
    text is the whole address, never a shortened stand-in for it. Unlike the picker's lists this one
    gives up `min-width: max-content` and wraps instead, because the thing a player aims at is the
@@ -1430,7 +1637,7 @@ body {
    collapse the field to its borders. */
 .console-card.pages li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .console-card.pages li > a { flex: 0 1 auto; min-width: 0; }
-.console-card.pages li > input { flex: 0 0 auto; }
+.console-card.pages li > input.copy-field { flex: 0 0 auto; }
 
 .console-card.pages a {
   font-family: var(--mono);

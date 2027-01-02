@@ -378,11 +378,91 @@ async function readDracoPrimitive(root: Record<string, unknown>, primitive: Reco
   return { name: '', positions, indices };
 }
 
+/** A 4x4 column-major glTF matrix, the layout glTF's `matrix` property already uses. */
+type Mat4 = number[];
+
+function identity4(): Mat4 {
+  return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+}
+
+/** `a * b` for column-major 4x4 matrices: apply `b` first, then `a`. */
+function multiply4(a: Mat4, b: Mat4): Mat4 {
+  const out = new Array<number>(16).fill(0);
+  for (let col = 0; col < 4; col += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      let sum = 0;
+      for (let k = 0; k < 4; k += 1) sum += a[k * 4 + row] * b[col * 4 + k];
+      out[col * 4 + row] = sum;
+    }
+  }
+  return out;
+}
+
+/** A node's local transform: its own `matrix`, or translation * rotation * scale, or identity. */
+function nodeMatrix(node: Record<string, unknown>): Mat4 {
+  const raw = node.matrix;
+  if (Array.isArray(raw) && raw.length === 16 && raw.every((v) => typeof v === 'number')) {
+    return raw as Mat4;
+  }
+  const t = Array.isArray(node.translation) && node.translation.length === 3
+    ? (node.translation as number[])
+    : [0, 0, 0];
+  const r = Array.isArray(node.rotation) && node.rotation.length === 4
+    ? (node.rotation as number[])
+    : [0, 0, 0, 1];
+  const s = Array.isArray(node.scale) && node.scale.length === 3
+    ? (node.scale as number[])
+    : [1, 1, 1];
+  const [x, y, z, w] = r;
+  const [sx, sy, sz] = s;
+  // Rotation matrix in glTF's column-major layout, with each basis vector scaled.
+  return [
+    (1 - 2 * (y * y + z * z)) * sx,
+    (2 * (x * y + w * z)) * sx,
+    (2 * (x * z - w * y)) * sx,
+    0,
+    (2 * (x * y - w * z)) * sy,
+    (1 - 2 * (x * x + z * z)) * sy,
+    (2 * (y * z + w * x)) * sy,
+    0,
+    (2 * (x * z + w * y)) * sz,
+    (2 * (y * z - w * x)) * sz,
+    (1 - 2 * (x * x + y * y)) * sz,
+    0,
+    t[0],
+    t[1],
+    t[2],
+    1,
+  ];
+}
+
+function transformPositions(positions: Float32Array, m: Mat4): Float32Array {
+  const isIdentity = m[0] === 1 && m[5] === 1 && m[10] === 1
+    && m[1] === 0 && m[2] === 0 && m[3] === 0
+    && m[4] === 0 && m[6] === 0 && m[7] === 0
+    && m[8] === 0 && m[9] === 0 && m[11] === 0
+    && m[12] === 0 && m[13] === 0 && m[14] === 0 && m[15] === 1;
+  if (isIdentity) return positions;
+  const out = new Float32Array(positions.length);
+  for (let at = 0; at < positions.length; at += 3) {
+    const x = positions[at];
+    const y = positions[at + 1];
+    const z = positions[at + 2];
+    out[at] = m[0] * x + m[4] * y + m[8] * z + m[12];
+    out[at + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+    out[at + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+  }
+  return out;
+}
+
 /**
- * Every triangle mesh in a .glb, plain accessors or Draco.
+ * Every triangle mesh in a .glb, plain accessors or Draco, in world space.
  *
  * The Draco decoder is required inside the branch that needs it rather than at the top of the module,
- * so a file that does not declare the extension never loads it.
+ * so a file that does not declare the extension never loads it. Scene nodes are walked and their
+ * world transforms applied: FleetYards ship GLBs carry identity transforms, but the pilot figure
+ * places 36 body meshes with translation/scale/rotation nodes, and reading them in local space
+ * would pile every part on top of the origin.
  */
 export async function readTriangleMeshes(bytes: Buffer): Promise<TriangleMesh[]> {
   const file = readGlb(bytes);
@@ -401,13 +481,17 @@ export async function readTriangleMeshes(bytes: Buffer): Promise<TriangleMesh[]>
   }
   const meshes = root.meshes;
   if (!Array.isArray(meshes)) throw new Error('the glTF has no meshes');
-  const out: TriangleMesh[] = [];
-  for (const mesh of meshes as unknown[]) {
-    if (typeof mesh !== 'object' || mesh === null) continue;
+  const decodedCache = new Map<number, TriangleMesh[]>();
+  const decodeMesh = async (meshIndex: number): Promise<TriangleMesh[]> => {
+    const cached = decodedCache.get(meshIndex);
+    if (cached !== undefined) return cached;
+    const mesh = (meshes as unknown[])[meshIndex];
+    if (typeof mesh !== 'object' || mesh === null) return [];
     const record = mesh as Record<string, unknown>;
     const primitives = record.primitives;
-    if (!Array.isArray(primitives)) continue;
+    if (!Array.isArray(primitives)) return [];
     const name = typeof record.name === 'string' ? record.name : '';
+    const result: TriangleMesh[] = [];
     for (const primitive of primitives as unknown[]) {
       if (typeof primitive !== 'object' || primitive === null) continue;
       const shape = primitive as Record<string, unknown>;
@@ -420,7 +504,68 @@ export async function readTriangleMeshes(bytes: Buffer): Promise<TriangleMesh[]>
         ? await readDracoPrimitive(root, shape, file.bin)
         : readPlainPrimitive(root, shape, file.bin);
       decoded.name = name;
-      out.push(decoded);
+      result.push(decoded);
+    }
+    decodedCache.set(meshIndex, result);
+    return result;
+  };
+  const nodes = root.nodes;
+  const out: TriangleMesh[] = [];
+  /* A glTF scene often puts a semantic name on an ancestor node (`body_armL`) and hangs unnamed
+     transform/mesh nodes beneath it. Carry the nearest named ancestor down so the pilot's body and
+     skeleton regions stay addressable instead of every mesh arriving untitled. */
+  const visit = async (nodeIndex: number, parent: Mat4, inheritedName: string): Promise<void> => {
+    if (!Array.isArray(nodes)) return;
+    const node = (nodes as unknown[])[nodeIndex];
+    if (typeof node !== 'object' || node === null) return;
+    const record = node as Record<string, unknown>;
+    const world = multiply4(parent, nodeMatrix(record));
+    const rawName = typeof record.name === 'string' ? record.name : '';
+    // The CryEngine axis wrapper is a transform-only node, not the mesh's semantic name.
+    const ownName = rawName !== '' && !/^CryEngine_Z_up$/i.test(rawName) ? rawName : inheritedName;
+    if (typeof record.mesh === 'number') {
+      const primitives = await decodeMesh(record.mesh);
+      for (const primitive of primitives) {
+        out.push({
+          name: primitive.name !== '' ? primitive.name : ownName,
+          positions: transformPositions(primitive.positions, world),
+          indices: primitive.indices,
+        });
+      }
+    }
+    const children = record.children;
+    if (Array.isArray(children)) {
+      for (const child of children as unknown[]) {
+        if (typeof child === 'number') await visit(child, world, ownName);
+      }
+    }
+  };
+  let roots: number[] = [];
+  const scenes = root.scenes;
+  if (Array.isArray(scenes) && scenes.length > 0) {
+    const sceneIndex = typeof root.scene === 'number' ? root.scene : 0;
+    const scene = (scenes as unknown[])[sceneIndex] as Record<string, unknown> | undefined;
+    if (scene !== undefined && typeof scene === 'object' && scene !== null && Array.isArray(scene.nodes)) {
+      roots = (scene.nodes as unknown[]).filter((n): n is number => typeof n === 'number');
+    }
+  }
+  if (roots.length === 0 && Array.isArray(nodes)) {
+    const childSet = new Set<number>();
+    for (const node of nodes as unknown[]) {
+      if (typeof node !== 'object' || node === null) continue;
+      const children = (node as Record<string, unknown>).children;
+      if (Array.isArray(children)) for (const child of children) if (typeof child === 'number') childSet.add(child);
+    }
+    for (let i = 0; i < nodes.length; i += 1) if (!childSet.has(i)) roots.push(i);
+  }
+  if (roots.length > 0) {
+    for (const rootIndex of roots) await visit(rootIndex, identity4(), '');
+  }
+  if (out.length === 0) {
+    // A glTF with meshes but no usable scene graph is still a triangle soup: read the meshes
+    // directly rather than failing on a missing scene wrapper.
+    for (let i = 0; i < meshes.length; i += 1) {
+      for (const primitive of await decodeMesh(i)) out.push(primitive);
     }
   }
   if (out.length === 0) throw new Error('the glTF has no triangle primitives to read');

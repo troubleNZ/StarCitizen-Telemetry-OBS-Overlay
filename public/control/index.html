@@ -34,19 +34,22 @@
     <div class="console-head" id="head"></div>
     <!--
       The tab group: the cards are a reading list too long for one page, so the page opens
-      three groups and shows one at a time. Overlay is the wall's own cards — the map, the
-      panel list, the coverage cost, the addresses to copy; Settings is everything the player
-      configures about what the wall shows — the stick boxes, the button list, the mock
-      switch, the hull caches, the game PC's lines; Connections & logs is the feeds, the
-      record and the archive. A closed group stays in the DOM as `hidden`: the switch is
-      visibility, never a rebuild, so scroll offsets, dismissals and typed fields survive it.
-      The first group is open in this markup rather than by a script: the wall comes first
-      whether or not the script ran.
+      five groups and shows one at a time. Overlay is the wall's own cards — the map, the
+      panel list, the coverage cost, the addresses to copy, the wall's colours and Look;
+      Settings is everything the player configures about what the overlay does — the mock
+      switch, the on-foot switch, the launch choice, the hull caches and the update card;
+      HOTAS is the stick reader, the stick inputs, the stick panel names/hide card and the control-panel buttons;
+      Connections & logs is the feeds, the game PC's lines, the record and the archive;
+      Dashboard is the game's own mission and session record. A closed group stays in
+      the DOM as `hidden`: the switch is visibility, never a rebuild, so scroll offsets,
+      dismissals and typed fields survive it. The first group is open in this markup rather
+      than by a script: the wall comes first whether or not the script ran.
     -->
     <div class="console-bar">
       <div id="tabbar" class="console-tabbar">
         <button type="button" class="console-tab" data-tab="overlay" data-active="1">Overlay</button>
         <button type="button" class="console-tab" data-tab="settings">Settings</button>
+        <button type="button" class="console-tab" data-tab="hotas">HOTAS</button>
         <button type="button" class="console-tab" data-tab="data">Connections &amp; logs</button>
         <button type="button" class="console-tab" data-tab="dashboard">Dashboard</button>
       </div>
@@ -60,6 +63,7 @@
       <div class="console-pair" id="overlay-pair"></div>
     </div>
     <div id="cards-settings" class="console-grid" hidden></div>
+    <div id="cards-hotas" class="console-grid" hidden></div>
     <div id="cards-data" class="console-grid" hidden></div>
     <div id="cards-dashboard" class="console-grid" hidden></div>
     <div id="actions" class="console-actions"></div>

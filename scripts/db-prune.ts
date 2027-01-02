@@ -4,9 +4,9 @@
 //   npm run db-prune -- --dry-run  # say what would go, delete nothing
 //   npm run db-prune 30         # a different window, for this run only
 //
-// Retention is a pass the player runs, never something done silently on every write: a delete that
-// happened inside the write path would be invisible and irreversible. The pass is therefore reported
-// as counts before and after, and `--dry-run` exists so the player can see the number first.
+// The app also runs the same prune at boot after a good schema check; this script is the reported
+// pass the player runs by hand, never a silent delete inside the write path. Counts are printed
+// before and after, and `--dry-run` exists so the player can see the number first.
 //
 // Two connections on purpose: the first opens with pruning switched off so the counts can be read
 // BEFORE anything is deleted, and the second is the one that actually prunes. One login could not

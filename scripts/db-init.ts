@@ -9,7 +9,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { createLogger, registerSecret } from '../src/logger.ts';
 import { readConfig } from '../src/config.ts';
 import { readCatalogue } from '../src/catalogue.ts';

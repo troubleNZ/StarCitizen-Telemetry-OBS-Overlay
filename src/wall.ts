@@ -21,10 +21,10 @@ import { enumState } from './schema.ts';
 import type { LampState, Reading, ReadingState, FormatOptions } from './format.ts';
 import type { Fit, Hull } from './ship.ts';
 import type { RawValue, Snapshot, SnapshotMode } from './snapshot.ts';
-import { hullFor, poseFor, projectFit, projectHull } from './ship.ts';
+import { hullFor, poseFor, projectFit, projectHull, projectHullLines } from './ship.ts';
 import { classKey } from './models.ts';
 import type { GameLogInfo } from './game-log.ts';
-import { panelById, panelInputs, panelLabel, panelResolvable } from './panels.ts';
+import { COMBINED_STICK_PANELS, isShipOnlyGroup, panelById, panelInputs, panelLabel, panelResolvable } from './panels.ts';
 import { HOTAS_SCALE_DEFAULT, layoutGrid, slotBox } from './layout.ts';
 import { formatReading, annunciatorLamp, NO_DATA } from './format.ts';
 import { DEFAULT_THEME, THEME_ACCENTS, type Theme } from './theme.ts';
@@ -71,8 +71,15 @@ const POSE_STATES = ['gear', 'vtol', 'transformation'];
 /** The class of the on-foot figure: the imported pilot model, cached under this like a hull. */
 const PILOT_CLASS = 'PILOT';
 
-/** The four shield sides, in the proto's `shields.faces[]` order (§13-F). */
-const SHIELD_SIDES: ('front' | 'back' | 'left' | 'right')[] = ['front', 'back', 'left', 'right'];
+/** Approximate body-region anchors in the pilot's normalized cube, used only for old caches. */
+const PILOT_INJURY_FALLBACK: Record<string, [number, number, number]> = {
+  head: [0, 108, 0],
+  torso: [0, 42, 0],
+  left_arm: [-34, 33, 0],
+  right_arm: [34, 33, 0],
+  left_leg: [-14, -55, 0],
+  right_leg: [14, -55, 0],
+};
 
 /** The ship panel's own detail: what the corner draws besides a value. */
 export interface ShipDetail {
@@ -88,12 +95,12 @@ export interface ShipDetail {
   tint: number | null;
   /** Suit oxygen on the on-foot silhouette, `null` for a ship (§5, on-foot variant). */
   oxygen: number | null;
-  /** Shield arcs, one per face the ship actually has (§13-F: 1, 2 or 4). A missing face is absent. */
-  arcs: { side: 'front' | 'back' | 'left' | 'right'; ratio: number | null }[];
   /** Annunciator lamps at their anchors on the model; no anchor means no lamp. */
   lamps: { x: number; y: number; lamp: LampState }[];
   /** Power groups that are off: their edges are dimmed, never hidden. */
   dim: number[];
+  /** Injury markers projected onto the on-foot pilot's body regions from the game log. */
+  injuries: { x: number; y: number; part: string; severity: string; tier: number; tone: 'warn' | 'danger' }[];
   /** Deployment states the hull file has no pose for, drawn as the neutral pose plus a `?`. */
   unknown: string[];
   /** Door edges to highlight and light anchors to glow. */
@@ -211,12 +218,32 @@ export interface WallOptions {
    */
   mock?: boolean;
   /**
-   * When true, panels whose `modes` say they only mean something in a ship are left off the wall
-   * while the player is on foot. The suit, helmet, ship figure and browser panels stay, because
-   * they are meaningful in both modes. Optional and off by default, so existing walls are unchanged
-   * until the player turns the Settings toggle on.
+   * When true, every panel in the ship-only telemetry groups (flight, nav, ship, power,
+   * annunciators, weapons) is left off the wall while the player is on foot. Location, suit
+   * vitals, environment, helmet, diagnostics and player/browser panels stay. Optional and off by
+   * default, so existing walls are unchanged until the player turns the Settings toggle on.
    */
   hideShipOnFoot?: boolean;
+  /**
+   * When true, the 2x2 `ship_model` slot is exempt from the on-foot hiding switch: it stays on the
+   * wall and swaps from the ship hologram to the pilot hologram while the player is on foot.
+   */
+  alwaysShowHolo?: boolean;
+}
+
+/**
+ * The wall options for a pinned URL: the colours and look the URL named win, and the app's current
+ * ones fill whichever half the URL did not pin. `null` means "this URL pinned none of that", never
+ * "paint the stock palette" — so a colours-only pin keeps the app's current look and the other way
+ * round. The hub has already resolved each pinned value against the app's state; this is only the
+ * join between one connection's pins and the composition options.
+ */
+export function pinnedWallOptions(options: WallOptions, pinnedTheme: Theme | null, pinnedLook: Look | null): WallOptions {
+  return {
+    ...options,
+    theme: pinnedTheme ?? options.theme,
+    look: pinnedLook ?? options.look,
+  };
 }
 
 /**
@@ -262,10 +289,13 @@ export function composeWall(layout: Layout, panels: PanelDef[], catalogue: Catal
       unplaced.push(panel.id);
       continue;
     }
-    /* The on-foot display switch: a ship-only panel (vehicle/weapon/turret data) is left off the
-       wall rather than painted as a no-data sentinel. The slot keeps its cells; only the reading
-       disappears, and a slot whose foot variant is a suit panel is unaffected. */
-    if (mode === 'foot' && options.hideShipOnFoot === true && !panel.modes.includes('foot')) continue;
+    /* The on-foot display switch: every panel in the ship-only telemetry groups (flight, nav, ship,
+       power, annunciators, weapons) is left off the wall rather than painted as a no-data sentinel.
+       The category decides, so extracted/derived fields and actor-frame fields grouped as ship are
+       hidden too. The slot keeps its cells; only the reading disappears, and a slot whose foot
+       variant is a non-ship panel (vitals, helmet, location, etc.) is unaffected. */
+    if (mode === 'foot' && options.hideShipOnFoot === true && isShipOnlyGroup(panel.group)
+      && !(options.alwaysShowHolo === true && panel.id === 'ship_model')) continue;
     const box = slotBox(slot, grid);
     renders.push(renderPanel(panel, box, catalogue, model, snapshot, options, grid.cell, layout.hotasScale ?? HOTAS_SCALE_DEFAULT));
     if (!hasData(panel, catalogue, model, snapshot)) noData.push(panel.id);
@@ -327,8 +357,8 @@ function renderPanel(panel: PanelDef, box: { x: number; y: number; width: number
       /* The sticks widget is drawn larger or smaller than the 2x2 base while the slot reserves
          the whole footprint its scale needs. The server sends both: the slot stays the panel's
          own box, and `display` is the rectangle the drawing is centred inside. */
-      const side = panel.id === 'sticks' ? 2 * cell * (hotasScale / 100) : 0;
-      const display = panel.id === 'sticks'
+      const side = COMBINED_STICK_PANELS.includes(panel.id) ? 2 * cell * (hotasScale / 100) : 0;
+      const display = COMBINED_STICK_PANELS.includes(panel.id)
         ? {
             x: box.x + (box.width - side) / 2,
             y: box.y + (box.height - side) / 2,
@@ -473,7 +503,7 @@ function repeat(value: boolean, count: number): boolean[] {
  * The honesty rules live here because this is where the sources meet: a ship with no `hull` value has
  * no tint rather than a red one, a face the ship does not have is absent rather than 0 %, a pose the
  * hull file does not carry is the neutral pose plus a `?` mark, and roll does not exist at all so the
- * model is held level. Nothing here invents a subsystem inventory: the ten lamps and four arcs are as
+ * model is held level. Nothing here invents a subsystem inventory: the ten lamps are as
  * much of the ship as telemetry actually describes.
  */
 function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: number; height: number }, catalogue: Catalogue, model: SchemaModel, snapshot: Snapshot, options: WallOptions): PanelRender {
@@ -495,16 +525,21 @@ function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: nu
   const hull = hullFor(cls, cached);
   const source = hull === null ? 'none' : 'cache';
 
-  // The name strip is 28 % of the panel's height and the model is centred under it (§6).
-  const pad = Math.max(4, Math.round(box.width * 0.05));
-  const strip = Math.round(box.height * 0.28);
+  const onFoot = snapshot.mode === 'foot';
+  // The name strip is 28 % of the panel's height, the maker line owns the bottom strip, and the
+  // model is centred in the room between them (§6). Keeping the bottom strip out of the model's
+  // box is what keeps a long maker line from sitting on the hull. On foot there are no name or
+  // maker lines, so the pilot figure uses the whole square instead.
+  const pad = onFoot ? Math.max(3, Math.round(box.width * 0.03)) : Math.max(4, Math.round(box.width * 0.05));
+  const strip = onFoot ? pad : Math.round(box.height * 0.28);
+  const footStrip = onFoot ? 0 : Math.round(box.height * 0.14);
   const areaWidth = Math.max(1, box.width - pad * 2);
-  const areaHeight = Math.max(1, box.height - strip - pad);
+  const areaHeight = onFoot
+    ? Math.max(1, box.height - pad * 2)
+    : Math.max(1, box.height - strip - footStrip - Math.round(pad * 0.25));
   // Panel-local, not page px: the page puts the bands inside an SVG whose own viewBox is the panel,
   // so a page-space origin would land the whole model outside it.
   const origin = { x: pad, y: strip };
-
-  const onFoot = snapshot.mode === 'foot';
   // The figure is the game PC's own pilot model (`data/models/PILOT.json`, imported from
   // the SpoonerSystems .glb the game ships), not invented art — and no import means no figure.
   const figure = onFoot ? options.hulls[classKey(PILOT_CLASS)] : undefined;
@@ -514,10 +549,12 @@ function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: nu
   const unknown: string[] = [];
   let drawn = segments;
   let drawnGroups = groups;
+  let usingPose = false;
   if (!onFoot && hull !== null) {
     // Four discrete poses per state, never an angle. The committed format carries a whole-model
     // segment list per state, so a hull that knows two deployment states shows the last one it
-    // knows rather than a blend of both.
+    // knows rather than a blend of both. A known pose uses the segment list; the rich line set
+    // describes the neutral model.
     for (const state of POSE_STATES) {
       const word = stateWord(model, snapshot.values[state]);
       if (word === undefined) continue;
@@ -525,6 +562,7 @@ function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: nu
       if (pose.known) {
         drawn = pose.segments;
         drawnGroups = pose.groups;
+        usingPose = true;
       } else unknown.push(state);
     }
   }
@@ -541,22 +579,50 @@ function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: nu
   // was injured marks the figure. The log saying nothing is no marks — and the marks are never
   // filled from telemetry's damage guesses, which describe what a subsystem reports, not what
   // was hurt. A power group off still dims its edges above; that is a state, not a record.
+  const structuredInjuries = onFoot ? (options.log?.injuries ?? []) : [];
   let segmentDamage: boolean[] | null = null;
   if (drawn.length > 0 && options.log !== undefined) {
     if (!onFoot && options.log.shipDamageLines.length > 0) {
       segmentDamage = repeat(true, drawn.length / 6);
     }
-    if (onFoot && options.log.suitDamageLines.length > 0) {
+    // Structured injury notices mark their body regions; the old all-red whole-figure mark stays
+    // only for a suit line the medical parser could not place.
+    if (onFoot && options.log.suitDamageLines.length > 0 && structuredInjuries.length === 0) {
       segmentDamage = repeat(true, drawn.length / 6);
     }
   }
 
   const bands: { d: string; opacity: number; damaged?: boolean }[] = [];
   let fit: Fit | undefined;
-  if (drawn.length > 0) {
+  const rich = usingPose ? undefined : drawnHull?.lines;
+  if (rich !== undefined && rich.length > 0) {
+    const turned = projectHullLines(rich, yawDeg, pitchRad, areaWidth, areaHeight, segmentDamage !== null, onFoot ? { allLevels: true } : {});
+    for (const band of turned.bands) bands.push(band);
+    fit = turned.fit;
+  } else if (drawn.length > 0) {
     const turned = projectHull(drawn, yawDeg, pitchRad, areaWidth, areaHeight, segmentDamage);
     for (const band of turned.bands) bands.push(band);
     fit = turned.fit;
+  }
+
+  const injuryMarkers: ShipDetail['injuries'] = [];
+  if (onFoot && fit !== undefined && structuredInjuries.length > 0) {
+    for (const injury of structuredInjuries) {
+      // The imported pilot hull stores an exact 3D anchor per body region from its named meshes;
+      // the fallback keeps the same parts addressable on an older cache without those anchors.
+      const anchor = drawnHull?.anchors?.[`injury_${injury.part}`] ?? PILOT_INJURY_FALLBACK[injury.part];
+      if (anchor === undefined || anchor.length < 3) continue;
+      const at = projectFit(fit, yawDeg, pitchRad, anchor);
+      const severe = injury.severity === 'severe' || injury.severity === 'critical' || injury.tier === 1;
+      injuryMarkers.push({
+        x: at[0] + origin.x,
+        y: at[1] + origin.y,
+        part: injury.part,
+        severity: injury.severity,
+        tier: injury.tier,
+        tone: severe ? 'danger' : 'warn',
+      });
+    }
   }
 
   const lamps: { x: number; y: number; lamp: LampState }[] = [];
@@ -571,14 +637,6 @@ function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: nu
       // pad-and-strip offset the group's transform would have given them.
       lamps.push({ x: at[0] + pad, y: at[1] + strip, lamp });
     }
-  }
-
-  // 1, 2 or 4 faces in Front/Back/Left/Right order (§13-F): a face the ship lacks reads as no data,
-  // so it is absent from the list rather than drawn as an empty arc.
-  const arcs: { side: 'front' | 'back' | 'left' | 'right'; ratio: number | null }[] = [];
-  for (const side of SHIELD_SIDES) {
-    const value = snapshot.values[`shield_${side}`];
-    if (typeof value === 'number') arcs.push({ side, ratio: value });
   }
 
   // Absent means "no health source", never 0 % (§5): the tint is `null` and the renderer leaves the
@@ -597,7 +655,9 @@ function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: nu
     height: box.height,
     span: panel.span,
     accent: panel.accent,
-    label: panelLabel(panel, options.long),
+    /* On foot this square is the pilot hologram, not a ship card: the SHIP caption is left off
+       while the figure is drawn. */
+    label: onFoot ? '' : panelLabel(panel, options.long),
     text: name,
     unit: maker,
     state: onFoot ? 'normal' : reading.state,
@@ -610,9 +670,9 @@ function renderShipPanel(panel: PanelDef, box: { x: number; y: number; width: nu
       origin,
       tint,
       oxygen: onFoot ? ratioOf(oxygenValue) : null,
-      arcs,
       lamps,
       dim,
+      injuries: injuryMarkers,
       unknown,
       doors: stateWord(model, snapshot.values['doors_open']) === 'OPENED',
       lights: snapshot.values['lights'] === true,

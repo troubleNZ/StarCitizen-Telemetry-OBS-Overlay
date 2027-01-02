@@ -99,6 +99,8 @@ export interface MockDetail {
 export interface OnFootDetail {
   /** Whether ship-only panels are left off the wall while the player is on foot. */
   hideShip: boolean;
+  /** Whether the 2x2 ship/pilot hologram stays on the wall on foot even when ship panels hide. */
+  alwaysShowHolo: boolean;
 }
 
 export interface StatusPayload {

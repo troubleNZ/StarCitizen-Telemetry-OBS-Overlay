@@ -1,6 +1,6 @@
 // Player-run: an existing capture, re-labelled as another ship.
 //
-//   npm run fixtures:recast test/fixtures/ship.capture DRAK_CLIPPER "Drake Clipper"
+//   npm run fixtures:recast test/fixtures/ship.capture DRAK_CLIPPER "Drake Clipper" --manufacturer "Drake Interplanetary"
 //   npm run fixtures:recast data/live.capture ANVIL_VANDUUL -- --out test/fixtures/
 //
 // Why this exists: a model is only ever drawn when the game's own stream names the class it stands
@@ -45,7 +45,7 @@ async function main(): Promise<void> {
   const source = positional[0];
   const cls = positional[1];
   if (source === undefined || cls === undefined) {
-    console.error('usage: npm run fixtures:recast <in.capture> <VEH_CLASS> ["<veh name>"] [--out <file or dir>]');
+    console.error('usage: npm run fixtures:recast <in.capture> <VEH_CLASS> ["<veh name>"] [--manufacturer <name>] [--out <file or dir>]');
     process.exitCode = 1;
     return;
   }
@@ -67,6 +67,8 @@ async function main(): Promise<void> {
       ? resolve(outArg)
       : join(resolve(outArg), source.replace(/.*[\\/]/, '').replace(/\.capture$/, '.recast.capture'));
 
+  const manufacturer = argFlag('--manufacturer', '');
+
   const schema: TelemetrySchema = loadTelemetrySchema(`${ROOT}/vendor/protos`);
   const codec: FrameCodec = frameCodec(schema);
 
@@ -74,15 +76,24 @@ async function main(): Promise<void> {
   const rewritten: Buffer[] = [];
   let named = 0;
   for (const record of records) {
-    const frame = codec.decode(record);
-    const message = frame as Record<string, unknown>;
-    message.veh_class = cls;
-    if (positional[2] !== undefined) message.veh_name = positional[2];
-    if (message.veh_class !== undefined) named += 1;
-    rewritten.push(codec.encode(message));
+    const frame = codec.decode(record) as Record<string, unknown>;
+    const vehicle = frame.vehicle;
+    const state = typeof vehicle === 'object' && vehicle !== null
+      ? (vehicle as Record<string, unknown>).state
+      : undefined;
+    if (typeof state === 'object' && state !== null) {
+      const recordState = state as Record<string, unknown>;
+      /* proto-loader gives the decoded frame camelCase names; the nested vehicle.state is where
+         the ship identity actually lives (there is no top-level veh_class field on the frame). */
+      recordState.className = cls;
+      if (positional[2] !== undefined) recordState.name = positional[2];
+      if (manufacturer !== '') recordState.manufacturer = manufacturer;
+      named += 1;
+    }
+    rewritten.push(codec.encode(frame));
   }
   if (named === 0) {
-    log.warn(`no frame carried a veh_class, so the recast is the input unchanged: the real field names are in ${source}'s own encoding, not in this script's guess`);
+    log.warn(`no frame carried vehicle.state.className, so the recast is the input unchanged`);
   }
   writeFileSync(out, writeCapture(rewritten));
   log.info(`${records.length} frames of ${source} now name ${cls} (${named} of them) -> ${out}`);

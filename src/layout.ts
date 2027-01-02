@@ -8,7 +8,7 @@
 // The cap is not a number we remember: it is computed from the painted cells every time the layout
 // changes, and printed. Making the constraint self-enforcing is the fix; picking a cell size that
 // happens to work is not, because the user can drag a card anywhere and cross it.
-import { panelById } from './panels.ts';
+import { AXIS_PANEL_ROLES, COMBINED_STICK_PANELS, panelById } from './panels.ts';
 import type { Accent, PanelDef, PanelMode, Span } from './panels.ts';
 
 export const VIEWPORT_WIDTH = 1920;
@@ -172,8 +172,11 @@ export function layoutErrors(layout: Layout, grid: Grid, panels: Record<string, 
     }
     for (const id of Object.values(slot.variants)) {
       if (panels[id] === undefined) errors.push(`slot at (${slot.col},${slot.row}) paints ${id}, which is not a panel`);
-      if (id === 'sticks' && (width !== sticksSide || height !== sticksSide)) {
-        errors.push(`slot at (${slot.col},${slot.row}) paints sticks and must span ${sticksSide}x${sticksSide} at ${sticksScale}%`);
+      if (COMBINED_STICK_PANELS.includes(id) && (width !== sticksSide || height !== sticksSide)) {
+        errors.push(`slot at (${slot.col},${slot.row}) paints ${id} and must span ${sticksSide}x${sticksSide} at ${sticksScale}%`);
+      }
+      if (AXIS_PANEL_ROLES[id] !== undefined && !((width === 2 && height === 1) || (width === 1 && height === 2))) {
+        errors.push(`slot at (${slot.col},${slot.row}) paints ${id} and must span 2x1 or 1x2`);
       }
     }
   }
@@ -559,7 +562,7 @@ export function resizeHotasSlots(layout: Layout, scale: number, panels: PanelDef
   }
   const grid = layoutGrid(layout);
   const side = hotasSlotSide(scale);
-  const isSticks = (slot: Slot): boolean => slot.variants.ship === 'sticks' || slot.variants.foot === 'sticks';
+  const isSticks = (slot: Slot): boolean => COMBINED_STICK_PANELS.includes(slot.variants.ship) || COMBINED_STICK_PANELS.includes(slot.variants.foot);
   const slots = layout.slots.map((slot) => {
     if (!isSticks(slot)) return { ...slot, span: [slot.span[0], slot.span[1]] as Span };
     return { ...slot, span: [side, side] as Span };

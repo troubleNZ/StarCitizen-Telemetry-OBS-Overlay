@@ -504,3 +504,43 @@ html[data-embed="1"] .mapping {
 html[data-embed="1"] .dpad {
   display: none;
 }
+
+
+/* Split x/y stick axes: the same strip, upright when the role's radio says vertical. */
+.stick-split {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+
+.split-axis {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.split-axis[data-orient="v"] {
+  align-items: center;
+}
+
+.split-axis .axis-strip {
+  width: 190px;
+}
+
+.split-axis[data-orient="v"] .axis-strip,
+.axis-strip[data-orient="v"] {
+  width: 16px;
+  height: 150px;
+}
+
+.axis-strip[data-orient="v"] > * {
+  top: auto;
+  bottom: auto;
+}
+
+.axis-strip-fill[data-side="vnav"] { background: var(--nav); }
+.axis-strip-fill[data-side="vend"] { background: var(--warn); }
+
+.split-row .axis-value { width: auto; }

@@ -3,9 +3,9 @@
 //   npm run db-probe
 //
 // This is the only thing in the project that logs into a real database, and the player runs it by
-// hand (§14.5): `npm test` never touches MariaDB or a real SQLite file, and `DB_ENABLED=false` in
-// dev does not stop this script from working, because probing is exactly what a player wants when
-// the app says the tables drifted.
+// hand (§14.5): `npm test` never touches MariaDB, and the SQLite tests use temporary files. The
+// player runs this by hand even with `DB_ENABLED=false` in dev, because probing is exactly what a
+// player wants when the app says the tables drifted.
 //
 // It reads. It never creates, changes, or deletes anything — the one exception is the `meta` pin,
 // which `DbWriter.open()` inserts when the table is empty, and which is the same write the app makes

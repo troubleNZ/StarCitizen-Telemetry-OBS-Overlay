@@ -2,12 +2,18 @@
 //
 // Everything here is line art. A hull arrives as segments — the creases and open borders of a
 // downloaded mesh, already reduced to a number list — and leaves as SVG path data plus the anchors the
-// wall paints lamps and arcs onto. Nothing in this file downloads anything, and nothing in it draws:
+// wall paints lamps onto. Nothing in this file downloads anything, and nothing in it draws:
 // `src/wall.ts` paints, `scripts/models-import.ts` feeds. This file is the arithmetic between them,
 // and the arithmetic is where the honesty lives: a cube has 12 borders and no creases, a ship with no
 // health source is not a ship at 0 %, and a pose the file does not carry is a `?` mark, never a
 // guessed angle (§5 SHIP MODEL, §13-I).
 //
+// A hull may also carry `lines`: the full-model line set built by `src/holo.ts`, with a brightness
+// and a 128-direction visibility mask per line. The wall projects those when present (hiding the
+// far side and choosing detail by size); `segments` stays the simple 720-edge fallback and poses.
+
+import { HOLO_DIRS, HOLO_LINE_STRIDE, HOLO_SCALE } from './holo.ts';
+
 // The two fixtures in `test/fixtures` are the extractor's whole test surface: the same unit cube as
 // plain accessors and through the official Draco encoder. A cube triangulates into 12 triangles whose
 // six diagonal edges are coplanar, so a correct extractor returns exactly its 12 border edges and
@@ -53,6 +59,11 @@ export interface Hull {
   bbox: [[number, number, number], [number, number, number]];
   /** Six integers per segment, quantised to -127..127. */
   segments: number[];
+  /**
+   * The rich hologram line set, absent on old hull files and the generic test shape: flat records
+   * of `HOLO_LINE_STRIDE` numbers (endpoints at 1/64 unit, light, level, four visibility words).
+   */
+  lines?: number[];
   /** One power-group index per segment, or -1 for untagged. */
   groups: number[];
   /** Named points the wall paints on: light and door anchors, and one per annunciator system. */
@@ -402,6 +413,38 @@ export function parseHull(text: string): Hull {
       flat.push(value);
     }
   }
+  const lines: number[] = [];
+  if (record.lines !== undefined) {
+    if (!Array.isArray(record.lines)) throw new Error('the hull lines are not a list');
+    for (const line of record.lines as unknown[]) {
+      if (!Array.isArray(line) || line.length !== HOLO_LINE_STRIDE) {
+        throw new Error(`the hull has a line that is not ${HOLO_LINE_STRIDE} numbers`);
+      }
+      for (let at = 0; at < 6; at += 1) {
+        const value = line[at];
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < -127 * HOLO_SCALE || value > 127 * HOLO_SCALE) {
+          throw new Error('the hull has a line endpoint outside the quantised range');
+        }
+        lines.push(value);
+      }
+      const light = line[6];
+      const level = line[7];
+      if (typeof light !== 'number' || !Number.isInteger(light) || light < 0 || light > 255) {
+        throw new Error('the hull has a line brightness outside 0..255');
+      }
+      if (typeof level !== 'number' || !Number.isInteger(level) || level < 0 || level > 3) {
+        throw new Error('the hull has a line level outside 0..3');
+      }
+      lines.push(light, level);
+      for (let at = 8; at < HOLO_LINE_STRIDE; at += 1) {
+        const value = line[at];
+        if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+          throw new Error('the hull has a line visibility word outside 32 bits');
+        }
+        lines.push(value);
+      }
+    }
+  }
   const groups: number[] = [];
   if (Array.isArray(record.groups)) {
     for (const value of record.groups as unknown[]) {
@@ -485,6 +528,7 @@ export function parseHull(text: string): Hull {
     cls,
     bbox,
     segments: flat,
+    ...(lines.length > 0 ? { lines } : {}),
     groups: groups.length > 0 ? groups : repeat(-1, flat.length / 6),
     anchors,
     poses,
@@ -504,7 +548,10 @@ export interface Fit {
  * Turn a hull by yaw then pitch and project it orthographically, depth-cued.
  *
  * Yaw is the only real attitude (`heading`, a compass bearing); pitch is derived from vertical speed
- * over ground speed and roll does not exist, so it is pinned level (§5, §13-J). The projection drops
+ * over ground speed and roll does not exist, so it is pinned level (§5, §13-J). Heading is displayed
+ * like a compass seen from behind the ship: 0° points the nose forward away from the viewer, 90° to
+ * the right, 180° toward the viewer and 270° to the left. The GLB's nose is along -Z, so the yaw
+ * rotation used here is the negative of the heading angle. The projection drops
  * depth, which is why the segments are split into bands by midpoint depth: one `d` string cannot
  * carry a per-segment opacity, and a model that reads as turned rather than flat is the whole point
  * of the panel.
@@ -519,7 +566,8 @@ export function projectHull(segments: number[], yawDeg: number, pitchRad: number
   fit: Fit;
 } {
   if (segments.length === 0 || segments.length % 6 !== 0) throw new Error('the segments are not six numbers each');
-  const yaw = (yawDeg * Math.PI) / 180;
+  // Negative heading turns the GLB's -Z nose toward +X at 90° and toward +Z at 180°.
+  const yaw = (-yawDeg * Math.PI) / 180;
   const pitch = pitchRad;
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
@@ -542,7 +590,7 @@ export function projectHull(segments: number[], yawDeg: number, pitchRad: number
       const pz = y * sp + z * cp;
       const px = x;
       const sx = px * cy + pz * sy;
-      const sz = -px * sy + pz * cp;
+      const sz = -px * sy + pz * cy;
       projected.push(sx, -py, sz);
       if (sx < minX) minX = sx;
       if (sx > maxX) maxX = sx;
@@ -591,6 +639,164 @@ export function projectHull(segments: number[], yawDeg: number, pitchRad: number
   return { bands: out, fit: { minX, minY, scale, offsetX, offsetY } };
 }
 
+
+const HOLO_DIRECTION: [number, number, number][] = (() => {
+  const out: [number, number, number][] = [];
+  for (let i = 0; i < HOLO_DIRS; i += 1) {
+    const y = 1 - (2 * (i + 0.5)) / HOLO_DIRS;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const a = i * 2.399_963_2;
+    out.push([r * Math.cos(a), y, r * Math.sin(a)]);
+  }
+  return out;
+})();
+
+/**
+ * Project the rich line set (`Hull.lines`) with visibility and level-of-detail, and return the same
+ * `bands`/`fit` shape as `projectHull`. Each line's 128-direction mask hides the far side of the
+ * model for the current yaw/pitch; its level fades in only once the panel is big enough to resolve
+ * finer seams; brightness comes from exposure, fold sharpness and depth. Lines are grouped into a
+ * handful of opacity bands so the page paints one path per band, not one element per line.
+ */
+export function projectHullLines(lines: number[], yawDeg: number, pitchRad: number, width: number, height: number, damaged: boolean | boolean[] | null = null, options: { allLevels?: boolean } = {}): {
+  bands: { d: string; opacity: number; damaged?: boolean }[];
+  fit: Fit;
+  drawn: number;
+} {
+  if (lines.length % HOLO_LINE_STRIDE !== 0) throw new Error('the hull lines are not whole records');
+  const count = lines.length / HOLO_LINE_STRIDE;
+  if (count === 0) return { bands: [], fit: { minX: 0, minY: 0, scale: 1, offsetX: 0, offsetY: 0 }, drawn: 0 };
+  // Same compass bearing convention as projectHull: negative yaw turns -Z nose right at 90°.
+  const yaw = (-yawDeg * Math.PI) / 180;
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitchRad);
+  const sp = Math.sin(pitchRad);
+  // Viewer direction in model space, matching the depth axis of projectHull (larger sz = nearer).
+  const viewX = -sy;
+  const viewY = sp * cy;
+  const viewZ = cp * cy;
+  const nearest: number[] = [-1, -1, -1, -1];
+  const closest: number[] = [-2, -2, -2, -2];
+  for (let i = 0; i < HOLO_DIRS; i += 1) {
+    const d = HOLO_DIRECTION[i];
+    const dot = d[0] * viewX + d[1] * viewY + d[2] * viewZ;
+    for (let k = 0; k < 4; k += 1) {
+      if (dot <= closest[k]) continue;
+      for (let j = 3; j > k; j -= 1) {
+        closest[j] = closest[j - 1];
+        nearest[j] = nearest[j - 1];
+      }
+      closest[k] = dot;
+      nearest[k] = i;
+      break;
+    }
+  }
+  let sum = 0;
+  const weights = [0, 0, 0];
+  for (let k = 0; k < 3; k += 1) {
+    weights[k] = closest[k] - closest[3] + 0.002;
+    sum += weights[k];
+  }
+  for (let k = 0; k < 3; k += 1) weights[k] /= sum;
+
+  const projected = new Float32Array(count * 6);
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+  let rad = 1;
+  for (let at = 0; at < count; at += 1) {
+    const base = at * HOLO_LINE_STRIDE;
+    for (let end = 0; end < 2; end += 1) {
+      const x = lines[base + end * 3] / HOLO_SCALE;
+      const y = lines[base + end * 3 + 1] / HOLO_SCALE;
+      const z = lines[base + end * 3 + 2] / HOLO_SCALE;
+      const radius = Math.hypot(x, y, z);
+      if (radius > rad) rad = radius;
+      const py = y * cp - z * sp;
+      const pz = y * sp + z * cp;
+      const sx = x * cy + pz * sy;
+      const sz = -x * sy + pz * cy;
+      const out = (at * 2 + end) * 3;
+      projected[out] = sx;
+      projected[out + 1] = -py;
+      projected[out + 2] = sz;
+      if (sx < minX) minX = sx;
+      if (sx > maxX) maxX = sx;
+      if (-py < minY) minY = -py;
+      if (-py > maxY) maxY = -py;
+      if (sz < minZ) minZ = sz;
+      if (sz > maxZ) maxZ = sz;
+    }
+  }
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  if (!(spanX > 0) || !(spanY > 0)) {
+    return { bands: [], fit: { minX: 0, minY: 0, scale: 1, offsetX: 0, offsetY: 0 }, drawn: 0 };
+  }
+  const scale = Math.min(width / spanX, height / spanY);
+  const offsetX = (width - spanX * scale) / 2;
+  const offsetY = (height - spanY * scale) / 2;
+  const fit: Fit = { minX, minY, scale, offsetX, offsetY };
+  const clamp01 = (v: number): number => v < 0 ? 0 : v > 1 ? 1 : v;
+  /* Ships fade their finer seams in as the panel grows; the pilot figure is a 2x2 cell whose
+     organic body mesh needs every level immediately, so the wall asks for `allLevels`. */
+  const levelAmount = options.allLevels === true
+    ? [1, 1, 1, 1]
+    : [
+        1,
+        clamp01((scale - 0.75) / 0.5),
+        clamp01((scale - 1.5) / 0.8),
+        clamp01((scale - 2.6) / 1.0),
+      ];
+  const allDamaged = damaged === true || (Array.isArray(damaged) && damaged.length > 0);
+  const buckets = new Map<number, { opacity: number; d: string }>();
+  let drawn = 0;
+  let damage = '';
+  for (let at = 0; at < count; at += 1) {
+    const base = at * HOLO_LINE_STRIDE;
+    const level = lines[base + 7];
+    const fine = options.allLevels === true ? (level === 0 ? 1 : 0.8) : levelAmount[level] * (level === 0 ? 1 : 0.8);
+    if (fine <= 0) continue;
+    let see = 0;
+    for (let k = 0; k < 3; k += 1) {
+      const dir = nearest[k];
+      const word = lines[base + 8 + (dir >> 5)] >>> 0;
+      if ((word >>> (dir & 31)) & 1) see += weights[k];
+    }
+    if (see < 0.3) continue;
+    const fade = see > 0.75 ? 1 : (see - 0.3) / 0.45;
+    const light = lines[base + 6] / 255;
+    const out = at * 6;
+    const ax = (projected[out] - minX) * scale + offsetX;
+    const ay = (projected[out + 1] - minY) * scale + offsetY;
+    const bx = (projected[out + 3] - minX) * scale + offsetX;
+    const by = (projected[out + 4] - minY) * scale + offsetY;
+    const depth = 0.62 + 0.38 * clamp01(((projected[out + 2] + projected[out + 5]) / 2 / rad + 1) / 2);
+    const opacity = clamp01(light * see * depth * fine * fade + 0.08);
+    const segment = `M${ax.toFixed(2)} ${ay.toFixed(2)}L${bx.toFixed(2)} ${by.toFixed(2)}`;
+    drawn += 1;
+    if (allDamaged) {
+      damage += segment;
+      continue;
+    }
+    const bucket = Math.max(1, Math.min(8, Math.round(opacity * 8)));
+    const existing = buckets.get(bucket);
+    if (existing === undefined) buckets.set(bucket, { opacity: bucket / 8, d: segment });
+    else existing.d += segment;
+  }
+  const bands: { d: string; opacity: number; damaged?: boolean }[] = [];
+  for (const key of [...buckets.keys()].sort((a, b) => a - b)) {
+    const bucket = buckets.get(key);
+    if (bucket !== undefined && bucket.d !== '') bands.push({ d: bucket.d, opacity: bucket.opacity });
+  }
+  if (damage !== '') bands.push({ d: damage, opacity: 1, damaged: true });
+  return { bands, fit, drawn };
+}
+
 /**
  * One point of the model's own space, in the panel's px, using the fit a projection already made.
  *
@@ -598,7 +804,7 @@ export function projectHull(segments: number[], yawDeg: number, pitchRad: number
  * them rather than a fit of their own — otherwise a lamp would sit off the hull it belongs to.
  */
 export function projectFit(fit: Fit, yawDeg: number, pitchRad: number, point: number[]): number[] {
-  const yaw = (yawDeg * Math.PI) / 180;
+  const yaw = (-yawDeg * Math.PI) / 180;
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
   const cp = Math.cos(pitchRad);
@@ -641,6 +847,18 @@ export function poseFor(hull: Hull, state: string, variant: string): Pose {
  * the ship the game actually named.
  */
 export function hullFor(cls: string, cached: Hull | null | undefined): Hull | null {
-  if (cached !== null && cached !== undefined && cached.cls === cls) return cached;
+  if (cached !== null && cached !== undefined && normalisedClass(cached.cls) === normalisedClass(cls)) return cached;
   return null;
+}
+
+/**
+ * The same forgiving class key `src/models.ts` uses when it indexes the cache: lower case and runs
+ * of non-alphanumerics collapsed to one underscore. It is repeated here rather than imported because
+ * `models.ts` already imports this module; keeping the comparison in the same normalised space is
+ * what lets a hull imported with `--all` (whose class comes from the lower-case index) answer a
+ * telemetry class sent in upper case.
+ */
+function normalisedClass(value: string): string {
+  const key = value.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return key === '' ? value.toLowerCase() : key;
 }

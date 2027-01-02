@@ -401,7 +401,7 @@ function logTables(): LogicalTable[] {
   return fixedTables().filter((table) => table.name.startsWith('log_'));
 }
 
-function sqliteColumnLine(column: LogicalColumn, table: LogicalTable): string {
+function sqliteColumnLine(column: LogicalColumn): string {
   const type = sqliteTypeOf(column.sqlType);
   const parts: string[] = [`  "${column.name}" ${type}`];
   if (column.autoIncrement) {
@@ -429,7 +429,7 @@ function mariadbColumnLine(column: LogicalColumn): string {
 export function renderTable(table: LogicalTable, dialect: DbDialect): string {
   if (dialect === 'sqlite') {
     const lines: string[] = [];
-    for (const column of table.columns) lines.push(sqliteColumnLine(column, table));
+    for (const column of table.columns) lines.push(sqliteColumnLine(column));
     const autoPk = table.columns.some((column) => column.autoIncrement);
     if (table.primaryKey !== undefined && table.primaryKey.length > 0 && !autoPk) {
       lines.push(`  PRIMARY KEY (${table.primaryKey.map((name) => `"${name}"`).join(', ')})`);

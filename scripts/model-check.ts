@@ -20,6 +20,7 @@ import { createLogger } from '../src/logger.ts';
 import { readConfig } from '../src/config.ts';
 import { classKey, modelsDir, readIndex, type ModelIndex, MODEL_INDEX_NAME } from '../src/models.ts';
 import { parseHull } from '../src/ship.ts';
+import { HOLO_LINE_STRIDE } from '../src/holo.ts';
 import type { Hull } from '../src/ship.ts';
 import { readCapture, frameCodec, loadTelemetrySchema } from '../src/ingest.ts';
 import type { FrameCodec, TelemetrySchema } from '../src/ingest.ts';
@@ -46,8 +47,8 @@ async function firstSnapshot(file: string): Promise<Snapshot> {
 }
 
 /** Every cached edge list, keyed as the wall keys it, with the capture each one came from. */
-async function cachedHulls(dir: string): Promise<Record<string, { segments: number; capture: string }>> {
-  const out: Record<string, { segments: number; capture: string }> = {};
+async function cachedHulls(dir: string): Promise<Record<string, { segments: number; lines: number; capture: string }>> {
+  const out: Record<string, { segments: number; lines: number; capture: string }> = {};
   let names: string[];
   try {
     names = readdirSync(dir);
@@ -57,8 +58,7 @@ async function cachedHulls(dir: string): Promise<Record<string, { segments: numb
   for (const name of names) {
     if (!name.endsWith('.json') || name === MODEL_INDEX_NAME) continue;
     const text = readFileSync(`${dir}/${name}`, 'utf8');
-    const hull: Hull | null = parseHull(text);
-    if (hull === null) continue;
+    const hull: Hull = parseHull(text);
     let capture = 'no capture recorded';
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
@@ -67,7 +67,11 @@ async function cachedHulls(dir: string): Promise<Record<string, { segments: numb
     } catch {
       // The `source` block is optional; the edge list is still usable without it.
     }
-    out[classKey(hull.cls)] = { segments: Math.floor(hull.segments.length / 6), capture };
+    out[classKey(hull.cls)] = {
+      segments: Math.floor(hull.segments.length / 6),
+      lines: Math.floor((hull.lines?.length ?? 0) / HOLO_LINE_STRIDE),
+      capture,
+    };
   }
   return out;
 }
@@ -80,7 +84,7 @@ async function report(file: string, dir: string): Promise<void> {
   log.info(`${basename(file)} says: veh_class=${cls ?? 'nothing'} veh_name=${name ?? 'nothing'} maker=${maker ?? 'nothing'}`);
   const hulls = await cachedHulls(dir);
   const keys = Object.keys(hulls).sort();
-  log.info(`the cache holds ${keys.length} hull: ${keys.map((key) => `${key} (${hulls[key].segments} segments from ${hulls[key].capture})`).join(', ') || 'none'}`);
+  log.info(`the cache holds ${keys.length} hull: ${keys.map((key) => `${key} (${hulls[key].lines} lines, ${hulls[key].segments} segments from ${hulls[key].capture})`).join(', ') || 'none'}`);
   if (typeof cls !== 'string') {
     log.warn(`the frame named no class, so the card draws nothing for this ship — that is honest, not broken`);
   } else {
@@ -91,14 +95,14 @@ async function report(file: string, dir: string): Promise<void> {
       const called = listed === undefined ? classKey(cls) : `${listed} (${index.ships[listed]})`;
       log.warn(`nothing cached for ${classKey(cls)}: \`npm run models-fetch ${called}\` then \`npm run models:import data/models/glb/<that .glb> ${cls}\` would put a hologram here`);
     } else {
-      log.info(`${cls} has a model: ${found.segments} segments from ${found.capture} — the card names that file and draws it`);
+      log.info(`${cls} has a model: ${found.lines} lines (${found.segments} fallback segments) from ${found.capture} — the card names that file and draws it`);
     }
   }
   const figure = hulls[classKey('PILOT')];
   if (figure === undefined) {
     log.warn(`no pilot figure imported: an on-foot card names the actor and draws nothing. \`npm run models:import data/models/glb/pilot.glb PILOT\` would import one.`);
   } else {
-    log.info(`the on-foot figure: ${figure.segments} segments from ${figure.capture}`);
+    log.info(`the on-foot figure: ${figure.lines} lines from ${figure.capture}`);
   }
 }
 

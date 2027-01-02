@@ -1,6 +1,6 @@
 // The Snapshot: one flat, JSON-serializable object per frame, never the frame itself.
 
-// The overlay receives this over WS at a throttled 4 Hz, so it is deliberately small and deliberately
+// The overlay receives this over WS at 30 fps, so it is deliberately small and deliberately
 // flat: every catalogue field id maps to one value, and the renderer never has to know the proto's
 // shape. The rules that make that flat form honest are the ones called out in the brief:
 
@@ -55,6 +55,9 @@ export interface Snapshot {
   values: Record<string, RawValue>;
   /** Discrete events since the last frame, already de-prefixed. */
   events: GameEvent[];
+  /** True for a smoothed sub-frame the mock emits between capture frames for 30 fps display; the
+      database records only the capture frames themselves. */
+  interpolated?: boolean;
 }
 
 export interface SnapshotReader {

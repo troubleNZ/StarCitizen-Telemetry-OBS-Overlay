@@ -9,8 +9,9 @@ loopback.
 What this page covers is the **two-PC split branch** (the README's branch D,
 `BRIDGE_MODE=split`): the only shape in which the game PC runs anything of this project besides
 the app — a bridge that reads the game's telemetry port on its own loopback and POSTs JSON
-snapshots to the machine running OBS. There is no web server, no overlay and **no MariaDB
-client here** — one writer, one machine, and the DB password never goes to this box.
+snapshots to the machine running OBS. There is no web server, no overlay and **no database
+client here** — one writer, one machine, and the DB password never goes to this box. The app's
+own database is SQLite under `data/` by default, so Windows needs no MariaDB service either.
 
 `deploy/sc-telemetry-overlay.service` is the systemd unit for the *other* machine.
 Do not install one here; there is no systemd on Windows.
@@ -102,7 +103,7 @@ streaming PC of the split branch. It is the same shape as
 `bridge.cmd`: one `cd` line at the top to edit, then it refuses if that folder is not the repo,
 refuses if this box's Node is older than 24, installs the app's dependencies the **first time
 only**, and runs `npm run dev`. From a terminal it takes the words `run` for one pass without
-watching, and `test` for the suite, which opens neither network nor MariaDB. Once it is up the
+watching, and `test` for the suite, which opens neither network nor a database. Once it is up the
 app **opens the console and the wall in your browser** — Windows asks `start` to do it, and the
 browser is handed the same addresses the console hands out, each with its own token inside it,
 so nothing has to be copied out of a window you cannot scroll. `OPEN_PAGES=none`, `control` or

@@ -15,6 +15,7 @@ import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'n
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { parseHull, genericHull } from './ship.ts';
+import { HOLO_LINE_STRIDE } from './holo.ts';
 import type { Hull } from './ship.ts';
 import type { Logger } from './logger.ts';
 
@@ -222,6 +223,7 @@ export function writeHullFile(hull: Hull, dir: string, source?: Record<string, s
     bbox: hull.bbox,
     segments: chunkSegments(hull.segments),
   };
+  if (hull.lines !== undefined && hull.lines.length > 0) body.lines = chunkLines(hull.lines);
   if (hull.groups.length > 0) body.groups = hull.groups;
   if (Object.keys(hull.anchors).length > 0) body.anchors = hull.anchors;
   if (Object.keys(hull.poses).length > 0) body.poses = hull.poses;
@@ -234,6 +236,14 @@ export function writeHullFile(hull: Hull, dir: string, source?: Record<string, s
 function chunkSegments(flat: number[]): number[][] {
   const out: number[][] = [];
   for (let i = 0; i + 5 < flat.length; i += 6) out.push([flat[i], flat[i + 1], flat[i + 2], flat[i + 3], flat[i + 4], flat[i + 5]]);
+  return out;
+}
+
+function chunkLines(flat: number[]): number[][] {
+  const out: number[][] = [];
+  for (let i = 0; i + HOLO_LINE_STRIDE - 1 < flat.length; i += HOLO_LINE_STRIDE) {
+    out.push(flat.slice(i, i + HOLO_LINE_STRIDE));
+  }
   return out;
 }
 

@@ -98,12 +98,27 @@
     return width / MEASURE_AT;
   }
 
-  /* Which button item a cell answers: the wall's grid order, top-left first, which is the order
-     the console lists its items in. No item is a dark word, not a wrong one. */
-  function buttonItem(key) {
-    if (WALL_BUTTONS.length === 0) return null;
-    const ordinal = BUTTON_ORDER[key] === undefined ? 0 : BUTTON_ORDER[key];
-    return WALL_BUTTONS[ordinal % WALL_BUTTONS.length];
+  /* Which button item a cell answers: the panel's own pin slot (`buttons` = first pinned item,
+     `buttons_2` = second, …), so moving the panel around the wall never changes which button it
+     shows. No item is a dark word, not a wrong one. */
+  function buttonItemFor(panel) {
+    const ordinal = buttonPanelIndex(panel.id);
+    return ordinal < WALL_BUTTONS.length ? WALL_BUTTONS[ordinal] : null;
+  }
+
+  /** The button number shown beside the player's action word: `B8` or `2/B8` (or a role's
+       mapped button/axis). */
+  function buttonKeyText(item) {
+    if (item === null || item === undefined) return '';
+    const device = item.role !== undefined && STICK_MAP !== null
+      ? Number(STICK_MAP[item.role].device)
+      : Number(item.device === undefined ? 0 : item.device);
+    const at = device === 0 ? '' : (device + 1) + '/';
+    if (item.role !== undefined && STICK_MAP !== null) {
+      const mapped = STICK_MAP[item.role];
+      return at + (mapped.kind === 'button' ? 'B' : 'AX ') + mapped.axis;
+    }
+    return at + 'B' + item.index;
   }
 
   function drawPanel(panel, pads) {
@@ -143,12 +158,33 @@
        layout, so the page needs no extra reflow). */
     const inner = geometry.width - gap * 2 - pad * 2 - 2;
     const contentH = geometry.height - gap * 2 - pad * 2 - 2;
-    const gamepad = panel.id === STICK_PANEL || panel.id === BUTTON_PANEL;
+    const stick = isStickPanel(panel.id);
+    const axis = isAxisPanel(panel.id);
+    const buttonKind = isButtonPanel(panel.id);
+    const gamepad = stick || axis || buttonKind;
     const ship = panel.ship !== null && panel.ship !== undefined;
-    /* A control-panel button's name is the player's own word, so the type is capped for that
-       word rather than for the catalogue's — the label is only as wide as what it says. */
-    const button = panel.id === BUTTON_PANEL ? buttonItem(key) : null;
-    const displayName = button === null ? panel.label : button.label;
+    /* A control-panel button's name is the player's own word, prefixed with the button number so
+       the wall shows which physical button lights it. */
+    const button = buttonKind ? buttonItemFor(panel) : null;
+    let displayName = buttonKind
+      ? (button === null ? '' : buttonKeyText(button) + ' · ' + button.label)
+      : panel.label;
+    if (stick) {
+      const stickIndex = STICK_PANELS[panel.id];
+      const custom = STICK_TITLES[stickIndex] === undefined ? '' : STICK_TITLES[stickIndex];
+      if (custom !== '') displayName = custom;
+      else {
+        const pair = WALL_STICK_PAIRS[stickIndex];
+        const pad = pair !== undefined && pair.device < pads.length ? pads[pair.device] : null;
+        if (pad !== null && pad !== undefined && pad.synthetic !== true) {
+          const table = window.TelemetryOverlayAxisMap;
+          const deviceTitle = table !== undefined && typeof table.padTitle === 'function'
+            ? table.padTitle(pad)
+            : (typeof pad.id === 'string' ? pad.id.trim() : '');
+          if (deviceTitle !== '') displayName = deviceTitle;
+        }
+      }
+    }
     /* The label line carries the name and its unit side by side, so it is capped by both, and the
        6 px of gap between them is width the words cannot use. 42 % of the short side is the
        starting size, nearly twice the old 0.22, so a title reads at a glance; a long name still
@@ -169,14 +205,33 @@
     box.style.setProperty('--value-size', `${Math.max(6, Math.floor(valueSize))}px`);
     /* The pad scales with the panel, in px: a percentage resolves against the wall, not the box. */
     box.style.setProperty('--panel-pad', `${pad}px`);
+    if (ship) {
+      /* The ship panel's name and maker lines live in a 2x2 cell, so both are fitted from the
+         panel's own width rather than a fixed px size: a long ship name or maker shrinks until it
+         fits, and the wireframe gets the room the old fixed 16/11 px text was eating. */
+      const nameAdvance = advanceOf('"Rajdhani", sans-serif', '700', panel.text, 0.06);
+      const nameMax = Math.floor(short * 0.17);
+      const nameBudget = Math.max(1, inner - 8);
+      const nameSize = Math.max(6, Math.floor(nameAdvance > 0 ? Math.min(nameMax, nameBudget / nameAdvance) : nameMax));
+      box.style.setProperty('--ship-name-size', `${nameSize}px`);
+      const makerText = panel.ship.maker || '';
+      const makerAdvance = advanceOf('"JetBrains Mono", monospace', '400', makerText, 0);
+      const footMax = Math.floor(short * 0.085);
+      const footBudget = Math.max(1, inner - 10);
+      const footSize = Math.max(5, Math.floor(makerAdvance > 0 ? Math.min(footMax, footBudget / makerAdvance) : footMax));
+      box.style.setProperty('--ship-foot-size', `${footSize}px`);
+    }
 
     box.setAttribute('data-kind', ship ? 'ship' : gamepad ? 'gamepad' : 'field');
+    box.setAttribute('data-widget', stick ? 'sticks' : axis ? 'axis' : buttonKind ? 'buttons' : '');
 
     const label = slot(box, 'panel-label');
     /* The name and its unit read on one line — `ALT` with `m` beside it — so the label is rebuilt
        each frame as two spans rather than a bare string. The pool keeps the label element, so only
-       its children change, and the unit no longer sits under the value where it read as a footnote. */
+       its children change, and the unit no longer sits under the value where it read as a footnote.
+       An empty display name (the on-foot pilot hologram has no SHIP caption) hides the whole line. */
     while (label.firstChild !== null) label.removeChild(label.firstChild);
+    label.style.display = displayName === '' ? 'none' : '';
     const name = document.createElement('span');
     name.className = 'panel-name';
     name.textContent = displayName;
@@ -195,22 +250,10 @@
       drop(box, 'panel-unit');
       drop(box, 'panel-ratio');
       drop(box, 'panel-lamp');
-      if (panel.id === STICK_PANEL) drop(box, 'button-frame');
-      if (panel.id === BUTTON_PANEL) {
-        drop(box, 'stick-frame');
-        const ordinal = BUTTON_ORDER[key] === undefined ? 0 : BUTTON_ORDER[key];
-        const item = WALL_BUTTONS.length === 0 ? null : WALL_BUTTONS[ordinal % WALL_BUTTONS.length];
-        if (name !== null) {
-          name.textContent = item === null ? 'no button' : item.label;
-        }
-      }
+      if (!stick) drop(box, 'stick-frame');
+      if (!axis) drop(box, 'axis-frame');
+      if (!buttonKind) drop(box, 'button-frame');
       if (pads.length === 0) return null;
-      /* A stick cell whose device the browser does not see is not painted at all, so the wall does
-         not answer a controller that is not there with an empty frame. */
-      if (panel.id === STICK_PANEL) {
-        const device = STICK_ORDER[key] === undefined ? 0 : STICK_ORDER[key];
-        if (device >= pads.length) return null;
-      }
       return box;
     }
 
@@ -258,8 +301,10 @@
       frame.appendChild(svg);
     }
     while (svg.firstChild !== null) svg.removeChild(svg.firstChild);
-    svg.setAttribute('width', String(panel.width));
-    svg.setAttribute('height', String(panel.height));
+    /* The viewBox stays in the server's panel coordinates; the element fills the frame so the
+       panel's 2 px gap does not clip the drawing on its right and bottom edges. */
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
     svg.setAttribute('viewBox', `0 0 ${panel.width} ${panel.height}`);
 
     const group = document.createElementNS(SVG, 'g');
@@ -277,13 +322,6 @@
       }
       group.appendChild(path);
     }
-    for (const arc of ship.arcs) {
-      const path = document.createElementNS(SVG, 'path');
-      path.setAttribute('d', arcPath(arc, panel.width, panel.height));
-      path.setAttribute('data-part', 'arc');
-      path.setAttribute('opacity', arc.ratio === null ? '0.2' : String(0.25 + arc.ratio * 0.75));
-      svg.appendChild(path);
-    }
     for (const lamp of ship.lamps) {
       const dot = document.createElementNS(SVG, 'circle');
       dot.setAttribute('cx', String(lamp.x));
@@ -293,21 +331,49 @@
       dot.setAttribute('data-pulse', lamp.pulse ? 'true' : 'false');
       svg.appendChild(dot);
     }
-  }
-
-  /* Shield faces as four bars on the model's own box, so a one-faced ship draws one bar
-     rather than three empty ones (§13-F). */
-  function arcPath(arc, width, height) {
-    const pad = 6;
-    if (arc.side === 'front') return `M ${pad} ${pad} L ${width - pad} ${pad}`;
-    if (arc.side === 'back') return `M ${pad} ${height - pad} L ${width - pad} ${height - pad}`;
-    if (arc.side === 'left') return `M ${pad} ${pad} L ${pad} ${height - pad}`;
-    return `M ${width - pad} ${pad} L ${width - pad} ${height - pad}`;
+    /* Injury markers on the pilot hologram: the server projected each injured body region's own
+       3D anchor into the panel, so each ring moves with the model as it turns. One ring and a
+       centre dot per injured part, coloured by severity and pulsed with the wall's tick. */
+    const injuries = ship.injuries === undefined || ship.injuries === null ? [] : ship.injuries;
+    for (const marker of injuries) {
+      const radius = Math.max(5, panel.width * 0.08);
+      const ring = document.createElementNS(SVG, 'circle');
+      ring.setAttribute('class', 'injury-marker');
+      ring.setAttribute('cx', marker.x.toFixed(2));
+      ring.setAttribute('cy', marker.y.toFixed(2));
+      ring.setAttribute('r', radius.toFixed(2));
+      ring.setAttribute('data-part', 'injury');
+      ring.setAttribute('data-region', marker.part);
+      ring.setAttribute('data-tone', marker.tone);
+      ring.setAttribute('data-tier', String(marker.tier));
+      const title = document.createElementNS(SVG, 'title');
+      const region = String(marker.part).replace(/_/g, ' ');
+      title.textContent = marker.tier > 0
+        ? `${region} injury — ${marker.severity}, tier ${marker.tier}`
+        : `${region} injury — ${marker.severity}`;
+      ring.appendChild(title);
+      svg.appendChild(ring);
+      const dot = document.createElementNS(SVG, 'circle');
+      dot.setAttribute('class', 'injury-dot');
+      dot.setAttribute('cx', marker.x.toFixed(2));
+      dot.setAttribute('cy', marker.y.toFixed(2));
+      dot.setAttribute('r', '1.8');
+      dot.setAttribute('data-tone', marker.tone);
+      svg.appendChild(dot);
+    }
   }
 
   function drawShipText(box, panel) {
     const name = slot(box, 'ship-name');
-    name.textContent = panel.text;
+    /* The on-foot pilot hologram has no ship name: hide the placeholder name line so the figure
+       stands alone, and restore the name when a ship frame returns to the same pooled box. */
+    if (panel.ship.source === 'figure') {
+      name.style.display = 'none';
+      name.textContent = '';
+    } else {
+      name.style.display = '';
+      name.textContent = panel.text;
+    }
     const foot = slot(box, 'ship-foot');
     /* The pool reuses this element every frame, so its children are rebuilt rather than
        appended to: appending would grow the maker line one copy per frame. */
@@ -315,17 +381,51 @@
     const maker = document.createElement('span');
     maker.textContent = panel.ship.maker;
     foot.appendChild(maker);
-    const tag = document.createElement('em');
-    tag.textContent = 'DERIVED';
-    foot.appendChild(tag);
+    /* A missing pose is one `?` in the corner, with the states it could not draw in its title —
+       the full sentence used to collide with the maker line in a 2x2 cell. */
     const unknown = slot(box, 'ship-unknown');
-    unknown.textContent = panel.ship.unknown.length === 0 ? '' : panel.ship.unknown.join(' ') + ' ?';
+    if (panel.ship.unknown.length === 0) {
+      unknown.textContent = '';
+      unknown.removeAttribute('title');
+    } else {
+      unknown.textContent = '?';
+      unknown.setAttribute('title', `${panel.ship.unknown.join(', ')} pose not known — drawing the neutral pose`);
+    }
   }
 
   /* The one panel whose data is the browser's. The id is the wall's identity for a panel — a
      layout slot names it too — so matching it here is the same lookup the layout already does. */
-  const STICK_PANEL = 'sticks';
-  const BUTTON_PANEL = 'buttons';
+  /* The browser-drawn widgets. Combined stick panels answer one stick pair each, so the second
+     panel is a separate, independently movable piece of the wall; the split-axis panels each draw
+     one role's reactive bar; pinned control-panel button panels are one button each. */
+  const STICK_PANELS = { sticks: 0, sticks_2: 1 };
+  const AXIS_PANELS = {
+    stick_1_x: 'LS-X',
+    stick_1_y: 'LS-Y',
+    stick_2_x: 'RS-X',
+    stick_2_y: 'RS-Y',
+    rot_x: 'rotX',
+    rot_y: 'rotY',
+    rot_z: 'rotZ',
+  };
+  /* The two combined stick panels' words: the address may carry a custom name or hide flag, while
+     an empty name defaults to the device name the browser reports for that panel's pair. */
+  const STICK_TITLES = [
+    pinFromQuery('stickname1').trim().slice(0, 64),
+    pinFromQuery('stickname2').trim().slice(0, 64),
+  ];
+  const STICK_HIDDEN = [
+    pinFromQuery('hidestick1') === '1' || pinFromQuery('hidestick1').toLowerCase() === 'true',
+    pinFromQuery('hidestick2') === '1' || pinFromQuery('hidestick2').toLowerCase() === 'true',
+  ];
+  const BUTTON_PANEL_PATTERN = /^buttons(?:_(\d+))?$/;
+  function isStickPanel(id) { return STICK_PANELS[id] !== undefined; }
+  function isAxisPanel(id) { return AXIS_PANELS[id] !== undefined; }
+  function isButtonPanel(id) { return BUTTON_PANEL_PATTERN.test(id); }
+  function buttonPanelIndex(id) {
+    const match = BUTTON_PANEL_PATTERN.exec(id);
+    return match === null || match[1] === undefined ? 0 : Number(match[1]) - 1;
+  }
 
   /* The control-panel buttons, in the player's words: the same query the console builds and the
      /hotas card reads, from the one table. The wall's cell reserves nothing about them, so this
@@ -335,15 +435,6 @@
     if (typeof shared === 'undefined') return [];
     return shared.parseButtonItems(shared.decodeQuery(wallQueryFlag('buttons')));
   })();
-
-  /* Which button a cell answers, filled per wall message: the grid order, top-left first, is the
-     order the console lists its items in. */
-  let BUTTON_ORDER = {};
-
-  /* Which device a stick cell shows, same order: the first `sticks` panel on the wall is the first
-     device the browser sees, the second is the second one, because "the panel of my throttle" and
-     "the second controller in this browser" are the same counting. */
-  let STICK_ORDER = {};
 
   /* Raw sticks are not in the telemetry stream, so the server only reserved the cell. The browser
      is the only honest source, and this page is where it gets read: `getGamepads` returns a
@@ -368,6 +459,28 @@
     }
   }
 
+  /* The same synthetic controller /hotas uses for `?demo=1`, used here only while the mock replay
+     is feeding the wall and no real device is in reach. It gives every visible stick, split axis
+     and pinned button panel live demo content in the mock run, while a real Gamepad still wins
+     whenever the browser sees one. */
+  function syntheticPad(now) {
+    const axes = [];
+    for (let index = 0; index < 8; index += 1) {
+      axes.push(Math.sin(now / 900 + index * 0.9));
+    }
+    const buttons = [];
+    for (let index = 0; index < 16; index += 1) {
+      buttons.push(Math.floor(now / 450 + index) % 5 === 0);
+    }
+    return {
+      index: 0,
+      id: 'synthetic — mock replay demo',
+      axes: axes,
+      buttons: buttons,
+      synthetic: true,
+    };
+  }
+
   function stickValue(axes, index) {
     const raw = axes[index];
     if (typeof raw !== 'number' || !isFinite(raw)) return 0;
@@ -379,6 +492,12 @@
     const raw = buttons[index];
     if (typeof raw === 'boolean') return raw;
     if (typeof raw === 'number') return isFinite(raw) && raw > 0.5;
+    /* The Gamepad API reports each button as a GamepadButton object on real hardware; the
+       synthetic pads use plain booleans. Both answer through this one check. */
+    if (raw !== null && typeof raw === 'object') {
+      if (raw.pressed === true) return true;
+      if (typeof raw.value === 'number' && isFinite(raw.value)) return raw.value > 0.5;
+    }
     return false;
   }
 
@@ -402,10 +521,10 @@
     return match === null ? '' : match[1];
   }
 
-  function wallAxisMap() {
+  function wallAxisMap(pads) {
     const shared = window.TelemetryOverlayAxisMap;
     if (typeof shared === 'undefined') return null;
-    return shared.mappingFor(wallQueryFlag('axes'), wallQueryFlag('map'), wallQueryFlag('invert'));
+    return shared.mappingFor(wallQueryFlag('axes'), wallQueryFlag('map'), wallQueryFlag('invert'), pads, WALL_PAD_MODE);
   }
 
   /* A stick pair the player named — `?stick=4,5+1/6,1/7` — is the same kind of answer as a role
@@ -416,7 +535,12 @@
     return shared.parseStick(wallQueryFlag('stick'));
   })();
 
-  const STICK_MAP = wallAxisMap();
+  const WALL_PAD_MODE = wallQueryFlag('padmode');
+  /* Recomputed at the top of each paint once the browser's real Gamepad list is known, so the
+     overlay's defaults match the reader page: a two-device HOTAS maps panel 2 to the second
+     physical device rather than a second gamepad stick on device 1. */
+  let STICK_MAP = wallAxisMap([]);
+  let WALL_STICK_PAIRS = [];
 
   /* The stick cell, drawn in the box the server reserved: the same language the /hotas page uses
      — a reach ring, a dead-zone ring, a knob — scaled to the panel instead of to a page. Which
@@ -426,7 +550,7 @@
      `axis 2 · x0 y1`, then the roles that axis answers or `nothing mapped` — because a wall the
      player is looking at from across the room needs the number, not a guess, and the number is
      what they compare against the page that lists their devices. */
-  function drawSticks(box, panel, pads, ordinal) {
+  function drawSticks(box, panel, pads, pairIndex) {
     const frame = slot(box, 'stick-frame');
     let svg = frame.firstChild;
     if (svg === null) {
@@ -442,28 +566,23 @@
     svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
     const short = Math.min(width, height);
     const centreY = height * 0.4;
-    /* Which device this cell answers, and whether the browser sees it at all. */
-    const device = ordinal < pads.length ? ordinal : 0;
-    const pad = device < pads.length ? pads[device] : null;
-    if (pad === null) return;
-    const buttons = pad.buttons === undefined || pad.buttons === null ? [] : pad.buttons;
     const axesOf = function (slot) {
       const other = slot < pads.length ? pads[slot] : null;
       if (other === null) return [];
       return other.axes === undefined || other.axes === null ? [] : other.axes;
     };
-    const pairs = [];
+    const allPairs = [];
     if (STICK_MAP === null) {
       /* No table loaded: the standard layout, on this device's own axes. */
-      pairs.push(
+      const device = pairIndex < pads.length ? pairIndex : 0;
+      allPairs.push(
         { device: device, horizontal: 0, vertical: 1, invertX: false, invertY: false, names: null },
         { device: device, horizontal: 2, vertical: 3, invertX: false, invertY: false, names: null }
       );
     } else {
-      for (const pair of window.TelemetryOverlayAxisMap.sticksFor(STICK_MAP, pads, WALL_STICKS)) {
-        if (pair.device !== device) continue;
+      for (const pair of WALL_STICK_PAIRS) {
         if (axesOf(pair.horizontal.device).length === 0 || axesOf(pair.vertical.device).length === 0) continue;
-        pairs.push({
+        allPairs.push({
           device: pair.device,
           horizontal: pair.horizontal.axis,
           vertical: pair.vertical.axis,
@@ -471,12 +590,21 @@
           verticalDevice: pair.vertical.device,
           invertX: pair.horizontal.invert === true,
           invertY: pair.vertical.invert === true,
-        names: pair.horizontal.names.concat(pair.vertical.names.filter(function (name) {
-          return pair.horizontal.names.indexOf(name) < 0;
-        })),
+          names: pair.horizontal.names.concat(pair.vertical.names.filter(function (name) {
+            return pair.horizontal.names.indexOf(name) < 0;
+          })),
         });
       }
     }
+    /* This panel is one stick pair, not every pair on a device: the first panel answers pair 0,
+       the second pair 1, and a panel with no pair is silent (hidden by paint). */
+    const chosen = allPairs[pairIndex];
+    if (chosen === undefined) return false;
+    const device = chosen.device;
+    const pairs = [chosen];
+    const pad = device < pads.length ? pads[device] : null;
+    if (pad === null) return false;
+    const buttons = pad.buttons === undefined || pad.buttons === null ? [] : pad.buttons;
     /* Every stick gets one column of the cell, and the drawing and the words under it fit inside
        that column rather than across the whole box: two sticks in a 140 px cell are 70 px each,
        and a caption or a role line sized for the cell prints over its neighbour — the ink check
@@ -577,6 +705,7 @@
         if (stickPressed(buttons, index)) chip.setAttribute('data-pressed', '1');
       }
     }
+    return true;
   }
 
   /* A control-panel button: one cell, the player's own word on it, and the word lights when
@@ -590,9 +719,8 @@
        a stale attribute on the box would keep a word bright from the last wall that had them. */
     frame.removeAttribute('data-pressed');
     box.removeAttribute('data-pressed');
-    const ordinal = BUTTON_ORDER[boxKey(panel)] === undefined ? 0 : BUTTON_ORDER[boxKey(panel)];
-    if (WALL_BUTTONS.length === 0) return;
-    const item = WALL_BUTTONS[ordinal % WALL_BUTTONS.length];
+    const item = buttonItemFor(panel);
+    if (item === null) return false;
     /* The item names a device — `2/b5` is the second device's button 5 — and a role names its own
        through the mapping, so the chip reads the pad that actually answers it rather than always
        the first one, which would light a different controller's button. */
@@ -619,6 +747,83 @@
       frame.removeAttribute('data-pressed');
       box.removeAttribute('data-pressed');
     }
+    return true;
+  }
+
+  /* A split stick axis as a reactive bar: the same language /hotas uses for its axis strips,
+     drawn inside a movable 2x1 (horizontal) or 1x2 (vertical) wall panel. The role's device,
+     axis, reverse and +end all come from the shared mapping in the wall's address. */
+  function drawAxis(box, panel, pads, role) {
+    const frame = slot(box, 'axis-frame');
+    let svg = frame.firstChild;
+    if (svg === null) {
+      svg = document.createElementNS(SVG, 'svg');
+      frame.appendChild(svg);
+    }
+    while (svg.firstChild !== null) svg.removeChild(svg.firstChild);
+    const width = panel.width;
+    const height = panel.height;
+    svg.setAttribute('width', '100%');
+    svg.setAttribute('height', '100%');
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    const shared = window.TelemetryOverlayAxisMap;
+    let mapped = null;
+    if (STICK_MAP !== null) mapped = STICK_MAP[role];
+    if (mapped === null || mapped === undefined) {
+      const def = shared === undefined ? null : shared.roles.filter(function (entry) { return entry.role === role; })[0];
+      if (def === null || def === undefined) return false;
+      mapped = { device: 0, axis: def.axis, invert: false, zero: def.zero, orient: def.orient };
+    }
+    const device = Number(mapped.device === undefined ? 0 : mapped.device);
+    const pad = device < pads.length ? pads[device] : null;
+    const axes = pad === null || pad.axes === undefined || pad.axes === null ? [] : pad.axes;
+    if (pad === null || mapped.axis >= axes.length) return false;
+    const raw = axes[mapped.axis];
+    let value = typeof raw === 'number' && isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0;
+    if (mapped.invert === true) value = -value;
+    const vertical = width < height;
+    const padPx = 7;
+    const trackX = vertical ? width * 0.34 : padPx;
+    const trackY = vertical ? height * 0.22 : height * 0.5;
+    const trackW = vertical ? width * 0.32 : width - padPx * 2;
+    const trackH = vertical ? height * 0.68 : Math.max(10, height * 0.26);
+    drawPart('rect', 'axis-track', { x: trackX, y: trackY, width: trackW, height: trackH, rx: 2 }, svg);
+    const endZero = mapped.zero === 'end';
+    let zeroX = trackX + trackW / 2;
+    let zeroY = trackY + trackH / 2;
+    if (vertical) {
+      if (endZero) { zeroY = trackY + trackH; }
+      drawPart('line', 'axis-zero', { x1: trackX, y1: zeroY, x2: trackX + trackW, y2: zeroY }, svg);
+      const amount = endZero ? (value + 1) / 2 : Math.abs(value) / 2;
+      if (amount > 0.001) {
+        const h = trackH * amount;
+        const y = endZero ? zeroY - h : value >= 0 ? zeroY - h : zeroY;
+        drawPart('rect', 'axis-fill', { x: trackX + 1, y: y, width: Math.max(1, trackW - 2), height: h }, svg);
+      }
+    } else {
+      if (endZero) { zeroX = trackX; }
+      drawPart('line', 'axis-zero', { x1: zeroX, y1: trackY, x2: zeroX, y2: trackY + trackH }, svg);
+      const amount = endZero ? (value + 1) / 2 : Math.abs(value) / 2;
+      if (amount > 0.001) {
+        const w = trackW * amount;
+        const x = endZero ? trackX : value >= 0 ? zeroX : zeroX - w;
+        drawPart('rect', 'axis-fill', { x: x, y: trackY + 1, width: w, height: Math.max(1, trackH - 2) }, svg);
+      }
+    }
+    const readout = document.createElementNS(SVG, 'text');
+    readout.setAttribute('class', 'axis-value');
+    if (vertical) {
+      readout.setAttribute('x', String(width - 6));
+      readout.setAttribute('y', String(trackY + trackH - 2));
+      readout.setAttribute('text-anchor', 'end');
+    } else {
+      readout.setAttribute('x', String(width - padPx));
+      readout.setAttribute('y', String(Math.min(height - 7, trackY + trackH + 2)));
+      readout.setAttribute('text-anchor', 'end');
+    }
+    readout.textContent = value.toFixed(2);
+    svg.appendChild(readout);
+    return true;
   }
 
   let layoutError = '';
@@ -626,8 +831,16 @@
 
   function paint(wall) {
     /* One poll per wall message, not one per panel: the Gamepad API is a synchronous read of
-       what the browser has, and every stick cell on the wall should agree about it. */
-    const pads = readGamepads();
+       what the browser has, and every stick cell on the wall should agree about it. Under the
+       mock replay, with no real device in reach, the wall shows the same synthetic controller the
+       /hotas demo uses so sticks, split axes and pinned buttons have demo content while visible. */
+    const realPads = readGamepads();
+    const pads = realPads.length > 0 ? realPads : wall.mock === true ? [syntheticPad(Date.now())] : [];
+    STICK_MAP = wallAxisMap(pads);
+    const axisTable = window.TelemetryOverlayAxisMap;
+    WALL_STICK_PAIRS = STICK_MAP !== null && axisTable !== undefined && typeof axisTable.sticksFor === 'function'
+      ? axisTable.sticksFor(STICK_MAP, pads, WALL_STICKS, WALL_PAD_MODE)
+      : [];
     const root = document.documentElement;
     root.style.setProperty('--glow', String(wall.glow));
     /* The palette travels inside the wall, so this page never names a colour: it sets one pair of
@@ -653,50 +866,34 @@
       root.style.setProperty('--corner-radius', `${wall.look.cornerRadius}px`);
     }
     const seen = {};
-    const buttonCells = [];
     for (const panel of wall.panels) {
-      if (panel.id === BUTTON_PANEL) buttonCells.push(panel);
-    }
-    buttonCells.sort(function (a, b) {
-      return a.y !== b.y ? a.y - b.y : a.x - b.x;
-    });
-    const order = {};
-    for (let index = 0; index < buttonCells.length; index += 1) {
-      order[boxKey(buttonCells[index])] = index;
-    }
-    BUTTON_ORDER = order;
-    /* The same counting for the stick cells: the first `sticks` panel this wall has is the first
-       device the browser sees, the second the second one, so a two-device HOTAS gets one panel per
-       control rather than one panel that only ever answers the first. */
-    const stickCells = [];
-    for (const panel of wall.panels) {
-      if (panel.id === STICK_PANEL) stickCells.push(panel);
-    }
-    stickCells.sort(function (a, b) {
-      return a.y !== b.y ? a.y - b.y : a.x - b.x;
-    });
-    const stickOrder = {};
-    for (let index = 0; index < stickCells.length; index += 1) {
-      stickOrder[boxKey(stickCells[index])] = index;
-    }
-    STICK_ORDER = stickOrder;
-    for (const panel of wall.panels) {
+      const hiddenStick = STICK_PANELS[panel.id] !== undefined && STICK_HIDDEN[STICK_PANELS[panel.id]] === true;
+      if (hiddenStick) continue;
       const box = drawPanel(panel, pads);
       if (box === null) continue;
-      box.className = 'panel';
-      seen[boxKey(panel)] = true;
       if (panel.ship === null || panel.ship === undefined) {
         drop(box, 'ship-frame');
         drop(box, 'ship-name');
         drop(box, 'ship-foot');
         drop(box, 'ship-unknown');
-        drop(box, 'stick-frame');
       } else {
         drawShipText(box, panel);
         drawShip(box, panel.ship, panel);
       }
-      if (panel.id === STICK_PANEL) drawSticks(box, panel, pads, STICK_ORDER[boxKey(panel)] === undefined ? 0 : STICK_ORDER[boxKey(panel)]);
-      if (panel.id === BUTTON_PANEL) drawButtons(box, panel, pads);
+      let drew = true;
+      if (isStickPanel(panel.id)) {
+        drew = drawSticks(box, panel, pads, STICK_PANELS[panel.id]);
+      } else if (isAxisPanel(panel.id)) {
+        drew = drawAxis(box, panel, pads, AXIS_PANELS[panel.id]);
+      } else if (isButtonPanel(panel.id)) {
+        drew = drawButtons(box, panel, pads);
+      }
+      if (!drew) {
+        box.className = 'panel-hidden';
+        continue;
+      }
+      box.className = 'panel';
+      seen[boxKey(panel)] = true;
     }
     for (const id in pool) {
       if (!seen[id]) pool[id].className = 'panel-hidden';

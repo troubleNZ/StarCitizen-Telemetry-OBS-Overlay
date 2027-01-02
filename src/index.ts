@@ -1,7 +1,8 @@
 // The entry point: config -> catalogue -> bridge -> wall -> server + hub + DB writer.
 //
 // This is the machine running OBS. It owns the web server, the overlay, the console, and the only
-// MariaDB writer (§14: writes happen here, never on the game PC). The bridge either runs here too
+// database writer (SQLite by default, MariaDB optional; §14: writes happen here, never on the
+// game PC). The bridge either runs here too
 // (`BRIDGE_MODE=local`, the shipped default — Option A, where the game and OBS share one machine
 // and nothing crosses a network) or lives on the game PC and pushes snapshots to `/api/bridge/state`
 // (`BRIDGE_MODE=split`, the two-PC branch) — in which case this process never connects to the game
@@ -17,7 +18,8 @@
 //      disabled rather than silently corrupting the archive.
 //   5. Connect the bridge, or start the mock replay, and only then start serving.
 //
-// Nothing here reaches the network except the bridge's own LAN hop and MariaDB on this machine.
+// Nothing here reaches the network except the bridge's own LAN hop and an optional MariaDB on
+// this machine (the default SQLite database is a local file under `data/`).
 
 import http from 'node:http';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
@@ -31,7 +33,7 @@ import { loadTelemetrySchema, validateCataloguePaths, type TelemetrySchema } fro
 import { createSnapshotReader, type Snapshot, type GameEvent } from './snapshot.ts';
 import { createPanels, panelById, type PanelDef } from './panels.ts';
 import { coverage, coverageText, layoutJson, parseLayout, layoutForPreset, layoutErrors, layoutProblem, createGrid, type Layout } from './layout.ts';
-import { composeWall, type Wall, type WallOptions } from './wall.ts';
+import { composeWall, pinnedWallOptions, type Wall, type WallOptions } from './wall.ts';
 import { defaultTheme, mergeTheme, parseThemeText, themeIsDefault, type Theme } from './theme.ts';
 /* The look's three numbers are run-time state like the colours, and the ws-hub resolves a pinned
    one through the same parser the Look card's words go through. */
@@ -45,6 +47,7 @@ import { readConsent, writeConsent, CONSENT_QUESTION, consentFileNote, consentPr
 import { readHulls, modelsDirFor, cacheAgeMs, hullSources, classKey } from './models.ts';
 import { createGameLog } from './game-log.ts';
 import { LogArchive } from './log-archive.ts';
+import { parseSavedWall, savedWallJson, type SavedWall, type SavedWallAppearance } from './saved-layout.ts';
 import { type ConnectionDetail, type ConsentDetail, type ConsentRecord, type StatusPayload, type DbDetail, type ModelDetail, type MockDetail } from './status.ts';
 /* The version check reads `package.json` and `version.txt` beside this file once — those two ship
    with the build, so the answer cannot change during a session. */
@@ -65,9 +68,11 @@ const ROOT = 'sc.game.telemetry.v1.TelemetryStreamResponse';
 // caller that never passes them still paints the stock palette and the stock look.
 const WALL_OPTIONS: WallOptions = { compact: true, long: false, root: ROOT, hulls: {}, glow: 1 };
 
-/** How often the wall and the status are recomputed and pushed. Matches the bridge's 4 Hz cap. */
-const TICK_MS = 250;
-
+/** How often the overlay wall is recomputed and pushed: 30 fps for smooth display animations. */
+const OVERLAY_FPS = 30;
+const TICK_MS = 1000 / OVERLAY_FPS;
+/** How often the console status is pushed, and the DB/log tick cadence's slow half. */
+const STATUS_MS = 250;
 /** How often queued DB rows are written out. One batch per tick keeps a write per second. */
 const FLUSH_MS = 2_000;
 
@@ -182,6 +187,10 @@ function main(): void {
      The Settings card's toggle moves this for the session; it starts off so an existing wall keeps
      every panel until the player asks for the quieter on-foot wall. */
   let hideShipOnFoot = false;
+  /* Whether the 2x2 hologram is exempt from that switch. It is independent: ticks on its own even
+     while every other ship-only panel leaves the wall, and the corner swaps ship <-> pilot by
+     mode. Starts off so the wall keeps the old on-foot behaviour until the player asks. */
+  let alwaysShowHolo = false;
   /* Whether this app opened its own pages in the player's browser, and what happened. The answer is
      state rather than a boot constant because the only moment there is an address to open is after
      `server.listen`, while the console's card reads the status from then onward — and a player who
@@ -214,6 +223,7 @@ function main(): void {
     log: gameLog.info,
     mock: mockEnabled,
     hideShipOnFoot,
+    alwaysShowHolo,
   });
 
   let snapshot: Snapshot = reader.read({}, Date.now());
@@ -238,7 +248,7 @@ function main(): void {
     }
     arrivals.push(now);
     while (arrivals.length > 0 && now - arrivals[0] > STALE_MS) arrivals.shift();
-    db?.record(snapshot);
+    if (snapshot.interpolated !== true) db?.record(snapshot);
   };
 
   if (config.dbEnabled) {
@@ -288,6 +298,17 @@ function main(): void {
     log.info(on
       ? 'On foot: ship-only panels are hidden while the player is on foot.'
       : 'On foot: every panel stays on the wall while the player is on foot.');
+    return null;
+  };
+
+  /** Keep the 2x2 ship/pilot hologram on the wall on foot, independent of the ship-panel switch. */
+  const setAlwaysShowHolo = (on: boolean): string | null => {
+    if (on === alwaysShowHolo) return null;
+    alwaysShowHolo = on;
+    wall = composeWall(layout, panels, catalogue, model, snapshot, currentWallOptions());
+    log.info(on
+      ? 'On foot: the 2x2 ship/pilot hologram stays on the wall.'
+      : 'On foot: the 2x2 hologram follows the ship-panel switch.');
     return null;
   };
 
@@ -381,7 +402,7 @@ function main(): void {
     return {
       enabled: true,
       fixture: mock.getFixture(),
-      note: `Replaying test/fixtures captures, not the game.${conflict}`,
+      note: `Replaying test/fixtures captures, not the game — one capture frame every ${config.mockFrameMs} ms (MOCK_FRAME_MS) at a 30 fps wall.${conflict}`,
     } as MockDetail;
   };
 
@@ -407,7 +428,7 @@ function main(): void {
       // object, so the console can never quote a different state than the picture.
       log: gameLog.info,
       mock: mockDetail(),
-      onFoot: { hideShip: hideShipOnFoot },
+      onFoot: { hideShip: hideShipOnFoot, alwaysShowHolo },
       update: updateInfo,
       // The launch the app made (or refused) at boot, and the choice that decided it: the card reads
       // the same answer the boot log printed, so a player cannot see a browser open and be told it
@@ -453,10 +474,14 @@ function main(): void {
     getSnapshot: () => snapshot,
     getStatus: buildStatus,
     getWall: () => wall,
-    getWallForLayout: (chosen: Layout) => composeWall(chosen, panels, catalogue, model, snapshot, currentWallOptions()),
+    // A pinned colour or look is the one the URL asked for, not the app's current state: the hub
+    // has already resolved both, and falling back to the live palette here would paint the wrong
+    // wall — which is what the browser proof of a copied `wallrgb` address caught.
+    getWallForLayout: (chosen: Layout, pinnedTheme: Theme | null, pinnedLook: Look | null) =>
+      composeWall(chosen, panels, catalogue, model, snapshot, pinnedWallOptions(currentWallOptions(), pinnedTheme, pinnedLook)),
     resolveLayout: (name: string) => {
       try {
-        const saved = loadLayoutNamed(layoutDir, name);
+        const saved = loadLayoutNamed(layoutDir, name).layout;
         const problem = layoutProblem(saved, panels, coverageCapPct / 100);
         if (problem !== null) return { ok: false as const, error: `the saved wall ${name} no longer fits: ${problem}` };
         return { ok: true as const, layout: saved };
@@ -471,7 +496,14 @@ function main(): void {
     // the hub has already refused anything unreadable, so here they only land the player's slots
     // onto this app's current state.
     resolveTheme: (text: string) => {
-      const merged = mergeTheme(theme, parseThemeText(text));
+      const parsed = parseThemeText(text);
+      if (parsed === null) {
+        return {
+          ok: false as const,
+          error: 'the wallrgb pin is not a palette — it reads like fill:8-10-14-0.82;ink:232-242-248-1, one named slot per colour',
+        };
+      }
+      const merged = mergeTheme(theme, parsed);
       if (merged.problem !== null) return { ok: false as const, error: merged.problem };
       return { ok: true as const, theme: merged.theme };
     },
@@ -489,6 +521,7 @@ function main(): void {
     schema,
     publish,
     intervalMs: TICK_MS,
+    frameMs: config.mockFrameMs,
     logger: log.child('mock'),
   } as MockOptions);
   if (!config.mockTelemetry && config.bridgeMode === 'local') {
@@ -526,7 +559,7 @@ function main(): void {
       // The running cap changes whether the current wall fits, so the console is told on the next
       // status frame rather than at this call — `buildStatus` measures through the same variable.
       const cov = coverage(layout, undefined, undefined, coverageCapPct / 100);
-      if (!cov.withinCap) log.warn(`Layout is over the ${coverageCapPct} % cap: the console says so, and OBS will show more wall than the brief allows.`);
+      if (!cov.withinCap) log.warn('hard percentage coverage limit reached - raise coverage or slot max in settings');
     },
     // The console's live-folder field lands here (ask: on a non-Windows machine the folder is
     // only ever the player's typing). Answers the refusal back to the console; the tailer's own
@@ -536,6 +569,8 @@ function main(): void {
     setMockEnabled: setMockEnabled,
     // The on-foot display switch: hide ship-only panels while the player is on foot.
     setHideShipOnFoot: setHideShipOnFoot,
+    // Keep the 2x2 ship/pilot hologram on the on-foot wall even when ship panels hide.
+    setAlwaysShowHolo: setAlwaysShowHolo,
     // Which pages this app opens in a browser at the NEXT launch (`OPEN_PAGES`, moved by the
     // Settings card). Nothing is reopened here — a browser was already asked for this session.
     setLaunchPages: setLaunchMode,
@@ -555,7 +590,7 @@ function main(): void {
     getLogHistory: (session?: string) => logArchive.history(session),
     // §7-1 save-as: named walls under `data/layouts/`, gitignored and `0600` like every other
     // file here. The name is checked in `layoutNameOf`, the only place a name becomes a path.
-    saveLayoutNamed: (name: string, next: Layout) => saveLayoutNamed(layoutDir, name, next),
+    saveLayoutNamed: (name: string, next: Layout, appearance?: SavedWallAppearance) => saveLayoutNamed(layoutDir, name, next, appearance),
     listLayoutNamed: () => listLayoutNamed(layoutDir),
     loadLayoutNamed: (name: string) => loadLayoutNamed(layoutDir, name),
     db,
@@ -616,8 +651,13 @@ function main(): void {
         log.warn(`Not opening ${wanted.missing.join(' and ')}: no token is set for it in .env. The console lists that address, and the player opens it by hand.`);
       }
       launchAnswer = await launchBrowser(wanted.targets, {opener: config.browserOpener});
-      if (launchAnswer.started) log.info(`Opened the pages in this machine's browser: ${launchAnswer.note}`);
-      else log.warn(`No browser opened: ${launchAnswer.note}`);
+      if (launchAnswer.started && launchAnswer.opened.length === wanted.targets.length) {
+        log.info(`Opened the pages in this machine's browser: ${launchAnswer.note}`);
+      } else if (launchAnswer.started) {
+        log.warn(`Only some pages opened in this machine's browser: ${launchAnswer.note}`);
+      } else {
+        log.warn(`No browser opened: ${launchAnswer.note}`);
+      }
     }
     if (db !== null) {
       try {
@@ -641,13 +681,19 @@ function main(): void {
     if (mockEnabled) mock?.start();
     bridge?.connect();
 
+    let statusElapsed = 0;
     tickTimer = setInterval(() => {
       try {
-        // One tail step per tick: the log is read before the status frame is built, so the card
-        // and the wall's marks always describe the same moment.
+        // One tail step per tick: the log is read before the wall is pushed, so the card and the
+        // wall's marks always describe the same moment. The wall runs at 30 fps; status keeps its
+        // 4 Hz cadence so a faster overlay does not multiply console work.
         gameLog.step();
         hub.broadcast(snapshot);
-        hub.broadcastStatus(buildStatus());
+        statusElapsed += TICK_MS;
+        if (statusElapsed >= STATUS_MS) {
+          statusElapsed -= STATUS_MS;
+          hub.broadcastStatus(buildStatus());
+        }
       } catch (error) {
         log.error('Tick loop error:', error);
       }
@@ -663,7 +709,7 @@ function main(): void {
 
     const cov = coverage(layout, undefined, undefined, coverageCapPct / 100);
     log.info(`Layout: ${coverageText(cov)} — ${layout.preset} at ${layout.cell} px, ${layout.slots.length} panels`);
-    if (!cov.withinCap) log.warn(`Layout is over the ${coverageCapPct} % cap: the console says so, and OBS will show more wall than the brief allows.`);
+    if (!cov.withinCap) log.warn('hard percentage coverage limit reached - raise coverage or slot max in settings');
     if (config.mockTelemetry) log.info('Mode: MOCK TELEMETRY — the fixtures in test/fixtures are replayed, the game is not the source.');
     else if (config.bridgeMode === 'split') log.info(`Mode: SPLIT — the bridge runs on the game PC and pushes to ${config.bridgeTargetUrl}; this machine only receives.`);
     else log.info(`Mode: LOCAL — this machine reads the game's telemetry port at ${config.telemetryHost}:${config.telemetryPort}.`);
@@ -748,10 +794,10 @@ function layoutNameOf(name: string): string {
   return base;
 }
 
-function saveLayoutNamed(dir: string, name: string, layout: Layout): string {
+function saveLayoutNamed(dir: string, name: string, layout: Layout, appearance?: SavedWallAppearance): string {
   const base = layoutNameOf(name);
   mkdirSync(dir, { mode: 0o700, recursive: true });
-  writeFileSync(`${dir}/${base}.json`, layoutJson(layout), { mode: 0o600 });
+  writeFileSync(`${dir}/${base}.json`, savedWallJson(layout, appearance), { mode: 0o600 });
   return base;
 }
 
@@ -767,10 +813,10 @@ function listLayoutNamed(dir: string): string[] {
   }
 }
 
-function loadLayoutNamed(dir: string, name: string): Layout {
+function loadLayoutNamed(dir: string, name: string): SavedWall {
   const base = layoutNameOf(name);
   try {
-    return parseLayout(readFileSync(`${dir}/${base}.json`, 'utf8'));
+    return parseSavedWall(readFileSync(`${dir}/${base}.json`, 'utf8'));
   } catch (error) {
     if (typeof error === 'object' && error !== null && (error as { code?: unknown }).code === 'ENOENT') {
       throw new Error(`no saved wall named ${base}: the names on disk are listed in the layout card's Saved row`);

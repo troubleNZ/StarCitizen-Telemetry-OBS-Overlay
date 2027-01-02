@@ -80,6 +80,8 @@ interface BrowserProgram {
   command: string;
   /** The arguments that come before the address. */
   args: string[];
+  /** Windows `cmd.exe` needs the empty title and the URL passed verbatim, quotes included. */
+  windowsVerbatim?: boolean;
 }
 
 /**
@@ -92,22 +94,32 @@ interface BrowserProgram {
 export function browserProgram(opener: string, platform: string): BrowserProgram {
   if (opener) return {command: opener, args: []};
   if (platform === 'win32') {
-    // `start` opens the address in the registered browser. `/d` means "do not set a window title",
-    // and the empty title keeps `start` from reading the address as one.
-    return {command: 'cmd', args: ['/c', 'start', '', '/d']};
+    // `start` opens the address in the registered browser. The empty quoted title keeps `start`
+    // from reading the address as the window title, and `/b` avoids a console window. `/d` is
+    // NOT a title flag — it takes a directory argument and would consume the URL as that path.
+    return {command: 'cmd.exe', args: ['/c', 'start', '""', '/b'], windowsVerbatim: true};
   }
   if (platform === 'darwin') return {command: 'open', args: []};
   return {command: 'xdg-open', args: []};
 }
 
+/** Optional spawn settings the platform launcher needs (Windows `cmd.exe` verbatim quoting). */
+export interface LaunchSpawnOptions {
+  windowsVerbatim?: boolean;
+}
+
 /** The process starter. Tests hand a sink instead, so a unit test starts no real browser. */
-export type SpawnProcess = (command: string, args: string[]) => Promise<void>;
+export type SpawnProcess = (command: string, args: string[], options?: LaunchSpawnOptions) => Promise<void>;
 
 export interface BrowserOptions {
   /** The program to run with the address as its single argument (`BROWSER_OPENER`). */
   opener?: string;
   /** The seam a test hands instead of starting a real process. */
   spawn?: SpawnProcess;
+  /** The platform to choose the opener for; tests pass `win32` to inspect the Windows invocation. */
+  platform?: string;
+  /** How long a still-running opener is given to exit before it is treated as launched. */
+  settleMs?: number;
 }
 
 /** Why a spawn failed, in the words a player can act on. gRPC's own status text never belongs here. */
@@ -167,15 +179,55 @@ export function askedFor(
 }
 
 /**
- * Ask the browser and do not wait for it: a browser the player is looking at keeps running, so the
- * child is detached and its output ignored. The only thing waited for is the spawn itself — a
- * program this machine does not have reports `error` there, before any process exists.
+ * Ask the browser, wait for the launcher to finish, and only call it success when the program
+ * exited cleanly. A launcher that cannot find a browser or gets a bad argument exits non-zero with
+ * the reason on stderr; previously the spawn event alone was treated as success, so Windows `cmd
+ * start` reported pages open even when nothing reached a browser. A browser started directly stays
+ * running, so a child still alive after `settleMs` is detached and treated as launched rather than
+ * holding the app's boot hostage.
  */
-function defaultSpawn(command: string, args: string[]): Promise<void> {
+function defaultSpawn(command: string, args: string[], options: LaunchSpawnOptions = {}, settleMs = 2000): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, {detached: true, stdio: 'ignore'});
-    child.once('error', (error: Error) => reject(error));
-    child.once('spawn', () => resolve());
+    const child = spawn(command, args, {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+      windowsVerbatimArguments: options.windowsVerbatim === true,
+    });
+    let stderr = '';
+    let settled = false;
+    const finish = (error?: Error): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error !== undefined) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      // Still alive: likely a browser that keeps its window open. Let it live without holding
+      // this process's event loop open, and treat the launch as started.
+      child.stderr?.destroy();
+      child.unref();
+      finish();
+    }, settleMs);
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderr.length < 2048) stderr += chunk.slice(0, 2048 - stderr.length);
+    });
+    child.once('error', (error: Error) => finish(error));
+    // Wait for `close`, not `exit`: stderr's last chunk can arrive after the process exits, and
+    // the reason a launcher failed is often the last line it printed.
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      if (code === 0) {
+        finish();
+        return;
+      }
+      const detail = stderr.trim().split(/\r?\n/).filter((line) => line !== '').pop() ?? '';
+      const status = code !== null ? `exited with code ${code}` : `was stopped by ${signal ?? 'a signal'}`;
+      finish(new Error(detail === '' ? status : `${status}: ${detail}`));
+    });
   });
 }
 
@@ -187,19 +239,25 @@ function defaultSpawn(command: string, args: string[]): Promise<void> {
  * address, never in a sentence.
  */
 export async function launchBrowser(targets: PageTarget[], options: BrowserOptions): Promise<LaunchAnswer> {
-  const program = browserProgram(options.opener ?? '', process.platform);
-  const start = options.spawn ?? defaultSpawn;
+  const program = browserProgram(options.opener ?? '', options.platform ?? process.platform);
+  const start = options.spawn ?? ((command: string, args: string[], spawnOptions?: LaunchSpawnOptions) =>
+    defaultSpawn(command, args, spawnOptions, options.settleMs));
   const opened: string[] = [];
   for (const target of targets) {
     try {
-      await start(program.command, [...program.args, target.url]);
+      const url = program.windowsVerbatim === true ? `"${target.url.replaceAll('"', '')}"` : target.url;
+      const spawnOptions: LaunchSpawnOptions | undefined = program.windowsVerbatim === true
+        ? {windowsVerbatim: true}
+        : undefined;
+      await start(program.command, [...program.args, url], spawnOptions);
       opened.push(target.url);
     } catch (error) {
+      const already = opened.length === 0 ? '' : ` ${opened.length} of ${targets.length} page(s) had already opened.`;
       return {
         started: opened.length > 0,
         opened,
         program: program.command,
-        note: `${program.command} could not open ${target.label}: ${failureReason(error, program.command)}.`,
+        note: `${program.command} could not open ${target.label}: ${failureReason(error, program.command)}.${already}`,
       };
     }
   }

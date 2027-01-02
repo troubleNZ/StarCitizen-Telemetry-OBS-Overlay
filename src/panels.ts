@@ -19,6 +19,48 @@ export const GROUPS: Group[] = ['flight', 'nav', 'ship', 'power', 'annunciators'
 /* The picker's groups. `player` is the newest: the stick panel reads the browser, not the stream,
    so it belongs after the diagnostics rather than among the readings. */
 export type Group = 'flight' | 'nav' | 'ship' | 'power' | 'annunciators' | 'weapons' | 'location' | 'vitals' | 'env' | 'helmet' | 'meta' | 'player';
+
+/** The two combined x/y stick panels: one selectable panel per stick pair, so both can be moved
+    independently on the layout card. */
+export const COMBINED_STICK_PANELS = ['sticks', 'sticks_2'];
+
+/** The split-axis panels, each one a single role drawn as a reactive bar. */
+export const AXIS_PANEL_ROLES: Record<string, string> = {
+  stick_1_x: 'LS-X',
+  stick_1_y: 'LS-Y',
+  stick_2_x: 'RS-X',
+  stick_2_y: 'RS-Y',
+  rot_x: 'rotX',
+  rot_y: 'rotY',
+  rot_z: 'rotZ',
+};
+
+/** Server-side labels for the same split-axis panels (the browser table is not imported here). */
+export const AXIS_PANEL_LABELS: Record<string, { short: string; long: string }> = {
+  stick_1_x: { short: 'LS-X', long: 'Left stick X (axis)' },
+  stick_1_y: { short: 'LS-Y', long: 'Left stick Y (axis)' },
+  stick_2_x: { short: 'RS-X', long: 'Right stick X (axis)' },
+  stick_2_y: { short: 'RS-Y', long: 'Right stick Y (axis)' },
+  rot_x: { short: 'ROT-X', long: 'X-rotation (axis)' },
+  rot_y: { short: 'ROT-Y', long: 'Y-rotation (axis)' },
+  rot_z: { short: 'ROT-Z', long: 'Z-rotation / rudder (axis)' },
+};
+
+/** The pinned control-panel button panels: one 3x2 panel per pinned button, in pin order. */
+export const BUTTON_PANEL_IDS = ['buttons', 'buttons_2', 'buttons_3', 'buttons_4', 'buttons_5', 'buttons_6'];
+
+
+/**
+ * The telemetry categories that are ship/vehicle only. The on-foot display switch hides every
+ * panel in these groups — including extracted and derived panels whose field happens to live on
+ * the actor frame — while the other groups (location, vitals, env, helmet, meta and player) stay.
+ */
+export const SHIP_ONLY_GROUPS: readonly Group[] = ['flight', 'nav', 'ship', 'power', 'annunciators', 'weapons'];
+
+/** Whether a panel's telemetry group belongs to the ship-only categories. */
+export function isShipOnlyGroup(group: Group): boolean {
+  return SHIP_ONLY_GROUPS.includes(group);
+}
 export type PanelMode = 'ship' | 'foot';
 export type Span = readonly [width: number, height: number];
 export type Accent = 'nav' | 'warn' | 'danger' | 'quantum' | 'life' | 'foot' | 'dim';
@@ -134,20 +176,38 @@ const DERIVED: PanelDef[] = [
     derive: { kind: 'gamepad', inputs: [] },
   },
   {
-    /* A control-panel button: one cell, and the only thing that differs between two of them is
-       the word the player put on it. Like the stick panel its source is the browser's Gamepad
-       API, not the stream — telemetry has no event for "this button was pressed" — so the server
-       sends an empty reading and the page paints the word lit or dark. `label` stays the
-       catalogue-neutral `button` because the player's words travel in the page's address, which
-       is the only place a browser can read them. */
-    id: 'buttons',
+    /* The second combined stick panel: the same widget as `sticks`, bound to the next stick pair
+       in the shared table instead of the first, so a two-stick player can place and move each
+       panel independently. */
+    id: 'sticks_2',
     group: 'player',
     modes: ['ship', 'foot'],
-    span: [1, 1],
-    accent: 'warn',
+    span: [2, 2],
+    accent: 'nav',
     field: undefined,
     derive: { kind: 'gamepad', inputs: [] },
   },
+  ...Object.keys(AXIS_PANEL_ROLES).map((id) => ({
+    id,
+    group: 'player' as Group,
+    modes: ['ship', 'foot'] as PanelMode[],
+    span: (id.endsWith('_y') ? [1, 2] : [2, 1]) as Span,
+    accent: 'nav' as Accent,
+    field: undefined,
+    derive: { kind: 'gamepad' as const, inputs: [] as string[] },
+  })),
+  ...BUTTON_PANEL_IDS.map((id) => ({
+    /* A control-panel button: one pinned button per panel, with the player's own label and the
+       button number beside it. The 3x2 box gives a longer free-typed action room to read, and
+       the panel is still an ordinary layout slot that can be moved around the wall. */
+    id,
+    group: 'player' as Group,
+    modes: ['ship', 'foot'] as PanelMode[],
+    span: [3, 2] as Span,
+    accent: 'warn' as Accent,
+    field: undefined,
+    derive: { kind: 'gamepad' as const, inputs: [] as string[] },
+  })),
 ];
 
 /**
@@ -373,6 +433,15 @@ export function panelLabel(panel: PanelDef, long: boolean): string {
   if (panel.derive?.kind === 'ship-model') return long ? 'Ship model' : 'SHIP';
   if (panel.derive?.kind === 'gamepad') {
     if (panel.id === 'buttons') return long ? 'Control panel buttons' : 'BUTTONS';
+    if (/^buttons_\d+$/.test(panel.id)) {
+      const number = Number(panel.id.slice('buttons_'.length));
+      return long ? `Control panel buttons ${number}` : `BUTTONS ${number}`;
+    }
+    if (panel.id === 'sticks') return long ? 'Stick inputs 1' : 'STICKS 1';
+    if (panel.id === 'sticks_2') return long ? 'Stick inputs 2' : 'STICKS 2';
+    if (AXIS_PANEL_LABELS[panel.id] !== undefined) {
+      return long ? AXIS_PANEL_LABELS[panel.id].long : AXIS_PANEL_LABELS[panel.id].short;
+    }
     return long ? 'Stick inputs (this browser)' : 'STICKS';
   }
   return panel.id;

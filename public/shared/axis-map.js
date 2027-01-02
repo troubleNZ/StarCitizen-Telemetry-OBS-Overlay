@@ -34,18 +34,18 @@
      -1…1 whatever it is, so this word is display truth, not device truth — it decides
      where the drawing calls zero, and `rev` decides which way the positive end is. */
   const ROLES = [
-    { role: 'LS-X', name: 'Left stick X', kind: 'axis', axis: 0, zero: 'mid' },
-    { role: 'LS-Y', name: 'Left stick Y', kind: 'axis', axis: 1, zero: 'mid' },
-    { role: 'RS-X', name: 'Right stick X', kind: 'axis', axis: 2, zero: 'mid' },
-    { role: 'RS-Y', name: 'Right stick Y', kind: 'axis', axis: 3, zero: 'mid' },
-    { role: 'rotX', name: 'X-rotation', kind: 'axis', axis: 4, zero: 'mid' },
-    { role: 'rotY', name: 'Y-rotation', kind: 'axis', axis: 5, zero: 'mid' },
-    { role: 'rotZ', name: 'Z-rotation / rudder', kind: 'axis', axis: 6, zero: 'mid' },
-    { role: 'throttle', name: 'Throttle', kind: 'axis', axis: 7, zero: 'end' },
-    { role: 'dpadUp', name: 'DPad up', kind: 'button', axis: 12, zero: 'mid' },
-    { role: 'dpadDown', name: 'DPad down', kind: 'button', axis: 13, zero: 'mid' },
-    { role: 'dpadLeft', name: 'DPad left', kind: 'button', axis: 14, zero: 'mid' },
-    { role: 'dpadRight', name: 'DPad right', kind: 'button', axis: 15, zero: 'mid' },
+    { role: 'LS-X', name: 'Left stick X', kind: 'axis', axis: 0, zero: 'mid', orient: 'h' },
+    { role: 'LS-Y', name: 'Left stick Y', kind: 'axis', axis: 1, zero: 'mid', orient: 'v' },
+    { role: 'RS-X', name: 'Right stick X', kind: 'axis', axis: 2, zero: 'mid', orient: 'h' },
+    { role: 'RS-Y', name: 'Right stick Y', kind: 'axis', axis: 3, zero: 'mid', orient: 'v' },
+    { role: 'rotX', name: 'X-rotation', kind: 'axis', axis: 4, zero: 'mid', orient: 'h' },
+    { role: 'rotY', name: 'Y-rotation', kind: 'axis', axis: 5, zero: 'mid', orient: 'v' },
+    { role: 'rotZ', name: 'Z-rotation / rudder', kind: 'axis', axis: 6, zero: 'mid', orient: 'h' },
+    { role: 'throttle', name: 'Throttle', kind: 'axis', axis: 7, zero: 'end', orient: 'h' },
+    { role: 'dpadUp', name: 'DPad up', kind: 'button', axis: 12, zero: 'mid', orient: 'h' },
+    { role: 'dpadDown', name: 'DPad down', kind: 'button', axis: 13, zero: 'mid', orient: 'h' },
+    { role: 'dpadLeft', name: 'DPad left', kind: 'button', axis: 14, zero: 'mid', orient: 'h' },
+    { role: 'dpadRight', name: 'DPad right', kind: 'button', axis: 15, zero: 'mid', orient: 'h' },
   ];
 
   /* The sticks a player means by "the left one" and "the right one", as role pairs: which raw
@@ -67,7 +67,7 @@
 
   /* A chip is one cell wide, so a word longer than this is not the player's word any more. The
      cap lives here so the parser can say it shortened one and the card can tell the player. */
-  const LABEL_MAX = 12;
+  const LABEL_MAX = 24;
 
   const GRIP_WORDS = {
     'left stick': ['left stick', 'leftstick', 'left', 'ls', 'ls-x', 'ls-y'],
@@ -171,9 +171,10 @@
      the numbers exactly as the device cards print them. A number with no device in front is
      the first device's, which is all a single-controller player ever types. A pair may also
      carry display words after the index, joined by `+`: `LS-Y=1+rev` flips that axis,
-     `throttle=b4+end` also says its control reads from one end. The words are the same
-     `rev`/`mid`/`end` the page prints, so what the player typed and what the page shows are
-     one language. A pair with no index — `LS-Y=+rev` — keeps the default device and index
+     `throttle=b4+end` also says its control reads from one end, `LS-X=0+split+h` marks the stick
+     pair split and its horizontal bar horizontal (with `+v` for vertical). The words are the same
+     `rev`/`mid`/`end`/`split`/`h`/`v` the page prints, so what the player typed and what the page
+     shows are one language. A pair with no index — `LS-Y=+rev` — keeps the default device and index
      and changes only the reading. */
   function parseNamed(text) {
     const moves = {};
@@ -210,6 +211,9 @@
         if (mod === 'rev' || mod === 'invert') move.invert = true;
         else if (mod === 'mid' || mod === 'midpoint') move.zero = 'mid';
         else if (mod === 'end') move.zero = 'end';
+        else if (mod === 'split') move.split = true;
+        else if (mod === 'h' || mod === 'horiz' || mod === 'horizontal') move.orient = 'h';
+        else if (mod === 'v' || mod === 'vert' || mod === 'vertical') move.orient = 'v';
       }
       if (Object.keys(move).length === 0) continue;
       moves[role[0].role] = move;
@@ -276,6 +280,220 @@
     return pairs;
   }
 
+  /* ---- Which physical controllers are plugged in, and what layout suits them ----
+     A gamepad has two sticks on one device. A HOTAS or HOSAS is two devices in the same browser
+     list: the throttle quadrant and the flight stick are separate gamepads, each numbering its own
+     axes from 0. The defaults below therefore cannot be static for every player: when the browser
+     reports two flight devices, the second one is the stick, not a second stick on the first
+     device. Device names are read only for generic words (`throttle`, `quadrant`, `stick`,
+     `joystick`, `gamepad`, …) so the rule is about the kind of control, not a brand; two
+     otherwise unnamed flight devices fall back to the HOTAS convention (first throttle, second
+     stick). A gamepad is kept as its own layout option (auto / hotas / gamepad). */
+  const PAD_LAYOUT_MODES = ['auto', 'hotas', 'gamepad'];
+
+  function padAxisCount(pad) {
+    if (pad === null || pad === undefined) return 0;
+    if (Array.isArray(pad.axes)) return pad.axes.length;
+    if (typeof pad.axes === 'number') return pad.axes;
+    if (typeof pad.axesLength === 'number') return pad.axesLength;
+    return 0;
+  }
+
+  function padButtonCount(pad) {
+    if (pad === null || pad === undefined) return 0;
+    if (Array.isArray(pad.buttons)) return pad.buttons.length;
+    if (typeof pad.buttons === 'number') return pad.buttons;
+    if (typeof pad.buttonsLength === 'number') return pad.buttonsLength;
+    return 0;
+  }
+
+  /** The controller's own name for a panel title, without Chromium's trailing vendor id block. */
+  function padTitle(pad) {
+    const id = typeof pad === 'object' && pad !== null && typeof pad.id === 'string' ? pad.id.trim() : '';
+    if (id === '') return '';
+    return id
+      .replace(/\s*\(Vendor:\s*[^)]*\)\s*$/i, '')
+      .replace(/\s*\(STANDARD GAMEPAD Vendor:\s*[^)]*\)\s*$/i, '')
+      .trim();
+  }
+
+  function padKind(pad) {
+    const id = typeof pad === 'object' && pad !== null && typeof pad.id === 'string' ? pad.id.toLowerCase() : '';
+    if (/\b(?:throttle|quadrant|collective|thrust lever|power lever|engine lever|throttle lever|throttle quadrant)\b/.test(id)) return 'throttle';
+    if (/\b(?:stick|joystick|flight stick|flightsim|flight sim)\b/.test(id)) return 'stick';
+    const gamepadName = /\b(?:gamepad|game controller|controller|xbox|x-box|dualshock|dualsense|playstation|nintendo|switch pro|joy-con|steam controller)\b/.test(id)
+      || (/xinput|x-input/.test(id) && !/flight|stick|throttle|hotas/.test(id));
+    if (gamepadName && padAxisCount(pad) <= 4 && padButtonCount(pad) <= 22) return 'gamepad';
+    return 'other';
+  }
+
+  function padMode(text) {
+    const word = typeof text === 'string' ? text.trim().toLowerCase() : '';
+    if (word === 'hotas' || word === 'flight' || word === 'devices' || word === 'sticks') return 'hotas';
+    if (word === 'gamepad' || word === 'pad' || word === 'controller') return 'gamepad';
+    return 'auto';
+  }
+
+  /** What the browser's controller list looks like, for one requested layout mode. */
+  function detectLayout(pads, modeText) {
+    const list = Array.isArray(pads) ? pads : [];
+    const requested = padMode(modeText);
+    const present = [];
+    const kinds = {};
+    for (let i = 0; i < list.length; i += 1) {
+      if (list[i] === null || list[i] === undefined) continue;
+      present.push(i);
+      kinds[i] = padKind(list[i]);
+    }
+    const gamepads = [];
+    const flight = [];
+    for (const index of present) {
+      if (kinds[index] === 'gamepad') gamepads.push(index);
+      else flight.push(index);
+    }
+    const layout = {
+      requested: requested,
+      mode: present.length === 0 ? 'none' : 'single',
+      devices: present,
+      flightDevices: flight,
+      gamepadDevice: gamepads.length > 0 ? gamepads[0] : null,
+      throttleDevice: null,
+      stickDevice: null,
+      kinds: kinds,
+      axes: {},
+    };
+    for (const index of present) layout.axes[index] = padAxisCount(list[index]);
+
+    const classifyFlight = (devices) => {
+      if (devices.length === 0) return;
+      const throttles = devices.filter((index) => kinds[index] === 'throttle');
+      const sticks = devices.filter((index) => kinds[index] === 'stick');
+      if (throttles.length > 0 && devices.length >= 2) {
+        layout.mode = 'hotas';
+        layout.throttleDevice = throttles[0];
+        layout.stickDevice = sticks.find((index) => index !== layout.throttleDevice);
+        if (layout.stickDevice === undefined) layout.stickDevice = devices.find((index) => index !== layout.throttleDevice);
+      } else if (devices.length >= 2 && sticks.length === devices.length) {
+        layout.mode = 'dual-stick';
+        layout.stickDevice = devices[0];
+      } else if (devices.length >= 2 && sticks.length === 1) {
+        layout.mode = 'hotas';
+        layout.stickDevice = sticks[0];
+        layout.throttleDevice = devices.find((index) => index !== layout.stickDevice);
+      } else if (devices.length >= 2) {
+        // Two flight devices with no helpful names: the HOTAS convention is throttle then stick.
+        layout.mode = 'hotas';
+        layout.throttleDevice = devices[0];
+        layout.stickDevice = devices[1];
+      } else if (kinds[devices[0]] === 'throttle') {
+        layout.throttleDevice = devices[0];
+      } else if (kinds[devices[0]] === 'stick') {
+        layout.stickDevice = devices[0];
+      }
+    };
+
+    if (requested === 'gamepad') {
+      layout.mode = present.length === 0 ? 'none' : 'gamepad';
+      layout.gamepadDevice = gamepads.length > 0 ? gamepads[0] : (present.length > 0 ? present[0] : null);
+      return layout;
+    }
+    if (requested === 'hotas') {
+      const devices = flight.length > 0 ? flight : present;
+      if (devices.length === 0) return layout;
+      layout.flightDevices = devices;
+      layout.mode = devices.length >= 2 ? 'hotas' : 'single';
+      classifyFlight(devices);
+      if (layout.mode === 'single' && devices.length === 1) {
+        // An explicit flight layout with one device still uses that device's own axes.
+        layout.mode = 'hotas';
+        layout.throttleDevice = kinds[devices[0]] === 'throttle' ? devices[0] : null;
+        layout.stickDevice = kinds[devices[0]] === 'stick' || kinds[devices[0]] === 'other' ? devices[0] : null;
+      }
+      return layout;
+    }
+    if (flight.length >= 2) {
+      layout.flightDevices = flight;
+      classifyFlight(flight);
+      return layout;
+    }
+    if (gamepads.length > 0) {
+      layout.mode = 'gamepad';
+      layout.gamepadDevice = gamepads[0];
+      return layout;
+    }
+    if (flight.length === 1) {
+      layout.mode = 'single';
+      layout.flightDevices = flight;
+      classifyFlight(flight);
+      return layout;
+    }
+    if (present.length >= 1) {
+      layout.mode = 'single';
+    }
+    return layout;
+  }
+
+  /** Auto role defaults for the detected layout, before any player `?map=` moves are merged. */
+  function layoutDefaults(layout, pads) {
+    const list = Array.isArray(pads) ? pads : [];
+    const out = {};
+    if (layout === null || layout === undefined || layout.mode === 'none' || layout.mode === 'single') return out;
+    if (layout.mode === 'gamepad') {
+      const device = layout.gamepadDevice === null || layout.gamepadDevice === undefined ? 0 : layout.gamepadDevice;
+      if (device === 0) return out;
+      for (const entry of ROLES) out[entry.role] = { device: device };
+      return out;
+    }
+    const devices = layout.flightDevices !== undefined && layout.flightDevices.length > 0 ? layout.flightDevices : layout.devices;
+    const drawable = devices.filter((index) => padAxisCount(list[index]) >= 2);
+    const pairDevices = drawable.length > 0 ? drawable : devices;
+    if (pairDevices.length >= 1) {
+      out['LS-X'] = { device: pairDevices[0], axis: 0 };
+      out['LS-Y'] = { device: pairDevices[0], axis: 1 };
+    }
+    if (pairDevices.length >= 2) {
+      out['RS-X'] = { device: pairDevices[1], axis: 0 };
+      out['RS-Y'] = { device: pairDevices[1], axis: 1 };
+    }
+    if (layout.mode === 'hotas') {
+      if (layout.throttleDevice !== null && layout.throttleDevice !== undefined && padAxisCount(list[layout.throttleDevice]) >= 1) {
+        out.throttle = { device: layout.throttleDevice, axis: 0, zero: 'end' };
+      }
+      if (layout.stickDevice !== null && layout.stickDevice !== undefined) {
+        if (padAxisCount(list[layout.stickDevice]) >= 3) out.rotZ = { device: layout.stickDevice, axis: 2 };
+        if (layout.gamepadDevice === null) out.dpadUp = { device: layout.stickDevice };
+        if (layout.gamepadDevice === null) out.dpadDown = { device: layout.stickDevice };
+        if (layout.gamepadDevice === null) out.dpadLeft = { device: layout.stickDevice };
+        if (layout.gamepadDevice === null) out.dpadRight = { device: layout.stickDevice };
+      }
+    } else if (layout.mode === 'dual-stick') {
+      const first = pairDevices[0];
+      if (first !== undefined && padAxisCount(list[first]) >= 3) out.rotZ = { device: first, axis: 2 };
+    }
+    return out;
+  }
+
+  /** The player-facing words for one detected layout. */
+  function describeLayout(layout) {
+    if (layout === null || layout === undefined || layout.mode === 'none') return 'no controller detected';
+    if (layout.mode === 'hotas') {
+      const throttle = layout.throttleDevice === null || layout.throttleDevice === undefined ? null : layout.throttleDevice + 1;
+      const stick = layout.stickDevice === null || layout.stickDevice === undefined ? null : layout.stickDevice + 1;
+      const parts = [];
+      if (throttle !== null) parts.push('throttle on device ' + throttle);
+      if (stick !== null) parts.push('stick on device ' + stick);
+      const extra = layout.gamepadDevice !== null && layout.gamepadDevice !== undefined ? ' (gamepad layout also available)' : '';
+      return 'dual-device HOTAS layout' + (parts.length > 0 ? ' — ' + parts.join(', ') : '') + extra;
+    }
+    if (layout.mode === 'dual-stick') return 'dual-stick layout — one stick per device';
+    if (layout.mode === 'gamepad') {
+      const device = layout.gamepadDevice === null || layout.gamepadDevice === undefined ? 0 : layout.gamepadDevice;
+      const extra = layout.flightDevices !== undefined && layout.flightDevices.length > 0 ? ' — flight devices are also present' : '';
+      return 'gamepad layout — controller ' + (device + 1) + extra;
+    }
+    return 'single controller layout';
+  }
+
   /** Which sticks to draw, for the devices the browser actually sees and the mapping as it runs.
      This is the one answer to "show me every stick I have", and both readers call it so the wall
      and the reader page draw the same sticks from the same numbers:
@@ -293,7 +511,7 @@
      and the names of every role that claims it, so a caption can say what moves without the page
      inventing a role. A pair's `device` is the one its caption counts — the first half's device,
      because the player reads the pair by its horizontal. */
-  function sticksFor(map, pads, named) {
+  function sticksFor(map, pads, named, modeText) {
     const found = [];
     for (let device = 0; device < pads.length; device += 1) {
       if (pads[device] === null || pads[device] === undefined) continue;
@@ -304,19 +522,34 @@
       seen[index] = true;
     }
     const pairs = [];
-    for (const pair of STICK_PAIRS) {
+    const used = {};
+    const pushPair = (pair) => {
+      if (pair === null || pair === undefined) return;
+      const key = pair.horizontal.device + ':' + pair.horizontal.axis + ':' + pair.vertical.device + ':' + pair.vertical.axis;
+      if (used[key] === true) return;
+      used[key] = true;
+      pairs.push(pair);
+    };
+    const rolePairs = [];
+    for (let i = 0; i < STICK_PAIRS.length; i += 1) {
+      const pair = STICK_PAIRS[i];
       const horizontal = map[pair.horizontal];
       const vertical = map[pair.vertical];
-      if (horizontal === undefined || vertical === undefined) continue;
-      if (seen[horizontal.device] !== true || seen[vertical.device] !== true) continue;
-      pairs.push({
+      if (horizontal === undefined || vertical === undefined) { rolePairs.push(null); continue; }
+      if (seen[horizontal.device] !== true || seen[vertical.device] !== true) { rolePairs.push(null); continue; }
+      rolePairs.push({
         name: pair.name,
         role: pair.name,
         device: horizontal.device,
+        split: horizontal.split === true || vertical.split === true,
         horizontal: {
           device: horizontal.device,
           axis: horizontal.axis,
           invert: horizontal.invert === true,
+          zero: horizontal.zero,
+          orient: horizontal.orient === 'v' ? 'v' : 'h',
+          split: horizontal.split === true,
+          axisRole: pair.horizontal,
           role: pair.name,
           names: axisOwnerNames(map, horizontal.device, horizontal.axis),
         },
@@ -324,23 +557,116 @@
           device: vertical.device,
           axis: vertical.axis,
           invert: vertical.invert === true,
+          zero: vertical.zero,
+          orient: vertical.orient === 'v' ? 'v' : 'h',
+          split: vertical.split === true,
+          axisRole: pair.vertical,
           role: pair.name,
           names: axisOwnerNames(map, vertical.device, vertical.axis),
         },
       });
     }
+    const layout = detectLayout(pads, modeText);
+    const multi = layout.mode === 'hotas' || layout.mode === 'dual-stick';
+    const roleUsed = {};
+    if (multi) {
+      /* In a two-device flight layout the primary pair of each physical device comes first, in
+         the browser's device order: a HOTAS's throttle device answers panel 1 and its separate
+         flight stick answers panel 2, instead of both panels reading two sticks off device 1.
+         A role pair already pointing at that device's 0/1 axes keeps its split/orientation words;
+         otherwise the device's own two axes 0/1 are drawn. */
+      const devices = layout.flightDevices !== undefined && layout.flightDevices.length > 0 ? layout.flightDevices : layout.devices;
+      for (const device of devices) {
+        if (seen[device] !== true) continue;
+        if (padAxisCount(pads[device]) < 2) continue;
+        let matched = -1;
+        for (let i = 0; i < rolePairs.length; i += 1) {
+          const rp = rolePairs[i];
+          if (rp === null || roleUsed[i] === true) continue;
+          if (rp.horizontal.device === device && rp.vertical.device === device
+            && rp.horizontal.axis === 0 && rp.vertical.axis === 1) { matched = i; break; }
+        }
+        if (matched >= 0) {
+          roleUsed[matched] = true;
+          let pair = rolePairs[matched];
+          if (layout.mode === 'hotas' && layout.throttleDevice === device) {
+            /* The throttle device's primary panel is the throttle's own raw pair; the stick-pair
+               role names that get it into that position should not crowd its caption. */
+            const hName = map[STICK_PAIRS[matched].horizontal] === undefined ? '' : map[STICK_PAIRS[matched].horizontal].name;
+            const vName = map[STICK_PAIRS[matched].vertical] === undefined ? '' : map[STICK_PAIRS[matched].vertical].name;
+            const hNames = pair.horizontal.names.filter((name) => name !== hName);
+            const vNames = pair.vertical.names.filter((name) => name !== vName);
+            if (hNames.length + vNames.length > 0) {
+              pair = {
+                ...pair,
+                horizontal: { ...pair.horizontal, names: hNames },
+                vertical: { ...pair.vertical, names: vNames },
+              };
+            }
+          }
+          pushPair(pair);
+        } else {
+          pushPair({
+            name: 'Device ' + (device + 1),
+            role: null,
+            device: device,
+            split: false,
+            horizontal: {
+              device: device,
+              axis: 0,
+              invert: false,
+              zero: 'mid',
+              orient: 'h',
+              split: false,
+              axisRole: null,
+              role: null,
+              names: axisOwnerNames(map, device, 0),
+            },
+            vertical: {
+              device: device,
+              axis: 1,
+              invert: false,
+              zero: 'mid',
+              orient: 'v',
+              split: false,
+              axisRole: null,
+              role: null,
+              names: axisOwnerNames(map, device, 1),
+            },
+          });
+        }
+      }
+      /* Remaining role pairs are drawn only when the player named a role in that pair, so a
+         default "second gamepad stick" pair does not reappear beside the two physical devices. */
+      for (let i = 0; i < rolePairs.length; i += 1) {
+        if (rolePairs[i] === null || roleUsed[i] === true) continue;
+        const horiz = map[STICK_PAIRS[i].horizontal];
+        const vert = map[STICK_PAIRS[i].vertical];
+        const namedRole = (horiz !== undefined && horiz.named === true) || (vert !== undefined && vert.named === true);
+        if (namedRole) pushPair(rolePairs[i]);
+      }
+    } else {
+      for (let i = 0; i < rolePairs.length; i += 1) {
+        if (rolePairs[i] !== null) pushPair(rolePairs[i]);
+      }
+    }
     for (const namedPair of named === undefined ? [] : named) {
       const left = namedPair[0];
       const right = namedPair[1];
       if (seen[left.device] !== true || seen[right.device] !== true) continue;
-      pairs.push({
+      pushPair({
         name: 'A pair the player named',
         role: null,
         device: left.device,
+        split: false,
         horizontal: {
           device: left.device,
           axis: left.axis,
           invert: false,
+          zero: 'mid',
+          orient: 'h',
+          split: false,
+          axisRole: null,
           role: null,
           names: axisOwnerNames(map, left.device, left.axis),
         },
@@ -348,6 +674,10 @@
           device: right.device,
           axis: right.axis,
           invert: false,
+          zero: 'mid',
+          orient: 'v',
+          split: false,
+          axisRole: null,
           role: null,
           names: axisOwnerNames(map, right.device, right.axis),
         },
@@ -360,15 +690,18 @@
       }
       if (owns) continue;
       const pad = pads[device];
-      const count = Number(pad.axes === undefined ? (pad.axesLength === undefined ? 0 : pad.axesLength) : pad.axes.length);
+      const count = padAxisCount(pad);
       let taken = 0;
       for (let axis = 0; axis + 1 < count && taken < 2; axis += 2) {
-        pairs.push({
+        const key = device + ':' + axis + ':' + device + ':' + (axis + 1);
+        if (used[key] === true) continue;
+        pushPair({
           name: 'Device ' + (device + 1),
           role: null,
           device: device,
-          horizontal: { device: device, axis: axis, invert: false, role: null, names: [] },
-          vertical: { device: device, axis: axis + 1, invert: false, role: null, names: [] },
+          split: false,
+          horizontal: { device: device, axis: axis, invert: false, zero: 'mid', orient: 'h', split: false, axisRole: null, role: null, names: [] },
+          vertical: { device: device, axis: axis + 1, invert: false, zero: 'mid', orient: 'v', split: false, axisRole: null, role: null, names: [] },
         });
         taken += 1;
       }
@@ -376,10 +709,12 @@
     return pairs;
   }
 
-  /** A query's three axis parameters become one mapping. All three readers call this instead of
+  /** A query's axis parameters become one mapping. All three readers call this instead of
      assembling it themselves, so the wall, the reader page, and the console's embed cannot
-     disagree about what the player asked for. */
-  function mappingFor(axes, named, inverted) {
+     disagree about what the player asked for. With `pads` supplied the defaults also follow the
+     detected controllers (a two-device HOTAS maps its stick to the second device); an explicit
+     move in `map=`/`axes=` still wins over that default. */
+  function mappingFor(axes, named, inverted, pads, modeText) {
     const moves = parsePositions(decodeQuery(axes));
     const moved = parseNamed(decodeQuery(named));
     for (const role in moved) moves[role] = moved[role];
@@ -389,30 +724,81 @@
       move.invert = true;
       moves[role] = move;
     }
-    return axisMapping(moves);
+    const layout = pads === undefined || pads === null ? null : detectLayout(pads, modeText);
+    const defaults = layout === null ? {} : layoutDefaults(layout, pads);
+    return axisMapping(moves, defaults);
   }
 
   /** The mapping as it runs: every role, with the device ordinal and raw index it was pointed
      at, where its zero reads, whether it is reversed, and whether the player or the default
      decided it. Both readers ask for this, so the wall and the page cannot disagree about
-     which axis is the throttle. `device` is a 0-based ordinal into the detected devices —
-     every role's default is the first device, and only a `2/6`-style move changes it. */
-  function axisMapping(moves) {
+     which axis is the throttle. `device` is a 0-based ordinal into the detected devices; the
+     static default is the first device, while layout defaults may move a role to another device
+     and an explicit `2/6`-style move still wins. */
+  function axisMapping(moves, defaults) {
     const map = {};
+    const auto = defaults === null || defaults === undefined ? {} : defaults;
     for (const entry of ROLES) {
       const moved = moves === null ? undefined : moves[entry.role];
+      const base = auto[entry.role] === undefined ? {} : auto[entry.role];
+      const baseAxis = base.axis === undefined ? entry.axis : base.axis;
+      const baseDevice = base.device === undefined ? 0 : base.device;
+      const baseZero = base.zero === undefined ? entry.zero : base.zero;
       map[entry.role] = {
         role: entry.role,
         name: entry.name,
-        kind: moved === undefined ? entry.kind : (moved.kind === undefined ? entry.kind : moved.kind),
-        axis: moved === undefined ? entry.axis : (moved.axis === undefined ? entry.axis : moved.axis),
-        device: moved === undefined || moved.device === undefined ? 0 : moved.device,
-        zero: moved === undefined ? entry.zero : (moved.zero === undefined ? entry.zero : moved.zero),
+        kind: moved === undefined || moved.kind === undefined ? (base.kind === undefined ? entry.kind : base.kind) : moved.kind,
+        axis: moved === undefined || moved.axis === undefined ? baseAxis : moved.axis,
+        device: moved === undefined || moved.device === undefined ? baseDevice : moved.device,
+        zero: moved === undefined || moved.zero === undefined ? baseZero : moved.zero,
+        orient: moved === undefined || moved.orient === undefined ? entry.orient : moved.orient,
+        split: moved !== undefined && moved.split === true,
         invert: moved !== undefined && moved.invert === true,
         named: moved !== undefined,
       };
     }
     return map;
+  }
+
+  /** The query value for one role's current mapping, e.g. `2/7+end`, `+rev`, `+split+h+rev`.
+     Empty when the role sits at its own default with no modifiers. Used by the console's
+     split-stick controls so what those checkboxes write is the same `map=` text the page reads. */
+  function roleFieldText(entry) {
+    const def = ROLES.filter((candidate) => candidate.role === entry.role)[0];
+    let base = '';
+    if (def !== undefined) {
+      const kind = entry.kind === undefined ? def.kind : entry.kind;
+      const axis = entry.axis === undefined ? def.axis : entry.axis;
+      const device = entry.device === undefined ? 0 : Number(entry.device);
+      if (kind !== def.kind || axis !== def.axis || device !== 0) {
+        base = (device === 0 ? '' : (device + 1) + '/') + (kind === 'button' ? 'b' : '') + axis;
+      }
+    } else {
+      base = (entry.device === undefined || Number(entry.device) === 0 ? '' : (Number(entry.device) + 1) + '/')
+        + (entry.kind === 'button' ? 'b' : '') + entry.axis;
+    }
+    const mods = [];
+    if (entry.split === true) {
+      mods.push('split');
+      mods.push(entry.orient === 'v' ? 'v' : 'h');
+    }
+    if (entry.invert === true) mods.push('rev');
+    if (def !== undefined && entry.zero !== undefined && entry.zero !== def.zero) mods.push(entry.zero);
+    if (base === '' && mods.length === 0) return '';
+    return base + (mods.length === 0 ? '' : '+' + mods.join('+'));
+  }
+
+  /** The whole mapping as the compact `role=value,…` string `?map=` carries. Roles left at their
+     defaults with no modifiers are omitted, so a combined stick adds nothing to the address. */
+  function mapQueryText(map) {
+    const parts = [];
+    for (const entry of ROLES) {
+      const mapped = map === undefined || map === null ? undefined : map[entry.role];
+      if (mapped === undefined) continue;
+      const text = roleFieldText(mapped);
+      if (text !== '') parts.push(entry.role + '=' + text);
+    }
+    return parts.join(',');
   }
 
   /** Where the roles' defaults came from and how to move them, for the page that shows its own
@@ -444,11 +830,18 @@
     parseInvert: parseInvert,
     parseButtonItems: parseButtonItems,
     parseStick: parseStick,
+    padLayoutModes: PAD_LAYOUT_MODES,
+    padMode: padMode,
+    padTitle: padTitle,
+    detectLayout: detectLayout,
+    describeLayout: describeLayout,
     mappingFor: mappingFor,
     axisMapping: axisMapping,
     sticksFor: sticksFor,
     axisOwnerNames: axisOwnerNames,
     mappingSyntax: mappingSyntax,
+    roleFieldText: roleFieldText,
+    mapQueryText: mapQueryText,
     decodeQuery: decodeQuery,
   };
 })();

@@ -6,5 +6,5 @@
 # it only hands it over. A missing or unreadable file is not an error: the console says the
 # check is off rather than inventing a number.
 
-version = 1.1.0
+version = 1.2.0
 url = https://github.com/troubleNZ/StarCitizen-Telemetry-OBS-Overlay/releases
